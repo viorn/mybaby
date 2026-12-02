@@ -146,6 +146,14 @@ export const listPoops = (limit = 200): Poop[] =>
 export const getPoop = (id: number): Poop | undefined =>
   db.query<Poop, [number]>("SELECT * FROM poops WHERE id = ?").get(id) ?? undefined;
 
+// Выборка за диапазон дат (границы — ISO-строки, сравнение лексикографическое)
+export const listPoopsRange = (fromIso: string, toIso: string): Poop[] =>
+  db
+    .query<Poop, [string, string]>(
+      "SELECT * FROM poops WHERE at >= ? AND at <= ? ORDER BY at ASC"
+    )
+    .all(fromIso, toIso);
+
 export const createPoop = (at: string, note = ""): Poop =>
   db
     .query<Poop, [string, string]>(

@@ -965,34 +965,37 @@ $("home-export-json").addEventListener("click", () => exportData("json"));
 const importJson = async (file) => {
   const data = JSON.parse(await file.text());
 
-  // Полный экспорт: { entries: [...], feedings: [...] }
-  if (!Array.isArray(data) && (Array.isArray(data?.entries) || Array.isArray(data?.feedings))) {
-    const total = (data.entries?.length || 0) + (data.feedings?.length || 0);
-    if (total === 0) throw new Error("файл не содержит записей");
+  // Полный экспорт: { entries: [...], feedings: [...], poops: [...] }
+  if (!Array.isArray(data) && (Array.isArray(data?.entries) || Array.isArray(data?.feedings) || Array.isArray(data?.poops))) {
+    const s = data.entries?.length || 0;
+    const f = data.feedings?.length || 0;
+    const p = data.poops?.length || 0;
+    if (s + f + p === 0) throw new Error("файл не содержит записей");
     if (
       !confirm(
-        `В файле: сон — ${data.entries?.length || 0}, кормлений — ${data.feedings?.length || 0}. Импортировать?`
+        `В файле: сон — ${s}, кормлений — ${f}, туалет — ${p}. Импортировать?`
       )
     )
       return;
     const res = await api("/api/import", { method: "POST", body: JSON.stringify(data) });
-    alert(`Импортировано: сон — ${res.importedEntries}, кормлений — ${res.importedFeedings}`);
+    alert(`Импортировано: сон — ${res.importedEntries}, кормлений — ${res.importedFeedings}, туалет — ${res.importedPoops}`);
   } else {
     // Массив одного типа
     const items = Array.isArray(data) ? data : data.items;
     if (!Array.isArray(items) || items.length === 0) {
       throw new Error("файл не содержит записей");
     }
-    const isFeeding = items.every((it) => it?.at !== undefined || it?.amount_ml !== undefined);
-    const type = isFeeding ? "feedings" : "entries";
-    const label = type === "feedings" ? "кормления" : "сон";
+    const hasAmount = items.some((it) => it?.amount_ml !== undefined);
+    const hasStartedAt = items.some((it) => it?.started_at !== undefined);
+    const type = hasAmount ? "feedings" : hasStartedAt ? "entries" : "poops";
+    const label = type === "feedings" ? "кормления" : type === "poops" ? "туалет" : "сон";
     if (!confirm(`Записей в файле: ${items.length}. Импортировать как «${label}»?`)) return;
 
     const res = await api(`/api/import?type=${type}`, {
       method: "POST",
       body: JSON.stringify(items),
     });
-    alert(`Импортировано записей: ${res.importedEntries + res.importedFeedings}`);
+    alert(`Импортировано: сон — ${res.importedEntries}, feedings — ${res.importedFeedings}, туалет — ${res.importedPoops}`);
   }
   await refresh();
 };

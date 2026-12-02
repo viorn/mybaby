@@ -15,6 +15,7 @@ import {
   listFeedings,
   listFeedingsRange,
   listPoops,
+  listPoopsRange,
   startSleep,
   stopSleep,
   updateEntry,
@@ -51,7 +52,9 @@ const sockets = new Set<ServerWebSocket<unknown>>();
 
 const broadcast = (msg: object) => {
   const data = JSON.stringify(msg);
-  for (const ws of sockets) ws.send(data);
+  for (const ws of sockets) {
+    try { ws.send(data); } catch { /* клиент отключился */ }
+  }
 };
 
 const server = Bun.serve({
@@ -107,10 +110,11 @@ const server = Bun.serve({
 
         const sleepRows = listEntriesRange(fromIso, toIso);
         const feedingRows = listFeedingsRange(fromIso, toIso);
+        const poopRows = listPoopsRange(fromIso, toIso);
         const suffix = from || to ? `-${from ?? "start"}_${to ?? "end"}` : "-all";
 
         if (format === "json") {
-          const payload = { entries: sleepRows, feedings: feedingRows };
+          const payload = { entries: sleepRows, feedings: feedingRows, poops: poopRows };
           return new Response(JSON.stringify(payload, null, 2), {
             headers: {
               "content-type": "application/json; charset=utf-8",
@@ -119,7 +123,7 @@ const server = Bun.serve({
           });
         }
 
-        const csv = `${toCsv(sleepRows)}\n\n${toFeedingsCsv(feedingRows)}`;
+        const csv = `${toCsv(sleepRows)}\n\n${toFeedingsCsv(feedingRows)}\n\n${toPoopsCsv(poopRows)}`;
         return new Response(`\uFEFF${csv}`, {
           headers: {
             "content-type": "text/csv; charset=utf-8",
@@ -130,26 +134,32 @@ const server = Bun.serve({
 
       // ---------- Импорт ----------
       if (pathname === "/api/import" && req.method === "POST") {
-        // Форматы: массив записей (+type=entries|feedings) или объект {entries, feedings}
-        const type = url.searchParams.get("type") === "feedings" ? "feedings" : "entries";
+        // Форматы: массив записей (+type=entries|feedings|poops) или объект {entries, feedings, poops}
+        const rawType = url.searchParams.get("type");
+        const type = rawType === "feedings" || rawType === "poops" ? rawType : "entries";
         let entriesItems: any[] = [];
         let feedingsItems: any[] = [];
+        let poopsItems: any[] = [];
 
         if (Array.isArray(body)) {
           if (type === "entries") entriesItems = body;
-          else feedingsItems = body;
+          else if (type === "feedings") feedingsItems = body;
+          else poopsItems = body;
         } else if (Array.isArray(body?.items)) {
           if (type === "entries") entriesItems = body.items;
-          else feedingsItems = body.items;
-        } else if (Array.isArray(body?.entries) || Array.isArray(body?.feedings)) {
+          else if (type === "feedings") feedingsItems = body.items;
+          else poopsItems = body.items;
+        } else if (Array.isArray(body?.entries) || Array.isArray(body?.feedings) || Array.isArray(body?.poops)) {
           entriesItems = Array.isArray(body.entries) ? body.entries : [];
           feedingsItems = Array.isArray(body.feedings) ? body.feedings : [];
+          poopsItems = Array.isArray(body.poops) ? body.poops : [];
         } else {
-          return json({ error: "Ожидается массив записей или объект {entries, feedings}" }, 400);
+          return json({ error: "Ожидается массив записей или объект {entries, feedings, poops}" }, 400);
         }
 
         let importedEntries = 0;
         let importedFeedings = 0;
+        let importedPoops = 0;
         for (const it of entriesItems) {
           if (!it?.started_at) continue;
           createEntry(String(it.started_at), it.ended_at ? String(it.ended_at) : null, String(it.note ?? ""));
@@ -160,8 +170,13 @@ const server = Bun.serve({
           createFeeding(String(it.at), Math.max(0, Math.round(Number(it.amount_ml) || 0)));
           importedFeedings++;
         }
+        for (const it of poopsItems) {
+          if (!it?.at) continue;
+          createPoop(String(it.at), String(it.note ?? ""));
+          importedPoops++;
+        }
         broadcast({ type: "changed" });
-        return json({ ok: true, importedEntries, importedFeedings });
+        return json({ ok: true, importedEntries, importedFeedings, importedPoops });
       }
 
       // ---------- Питание ----------
@@ -304,6 +319,23 @@ const toFeedingsCsv = (rows: Feeding[]) => {
       .join(";");
   });
   return ["КОРМЛЕНИЕ", head.join(";"), ...lines].join("\n");
+};
+
+const toPoopsCsv = (rows: Poop[]) => {
+  const head = ["id", "date", "time", "note"];
+  const lines = rows.map((p) => {
+    const d = new Date(p.at);
+    const date = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    return [
+      p.id,
+      date,
+      localDateTime(p.at).slice(11),
+      p.note,
+    ]
+      .map(csvCell)
+      .join(";");
+  });
+  return ["ТУАЛЕТ", head.join(";"), ...lines].join("\n");
 };
 
 const toCsv = (rows: Entry[]) => {
