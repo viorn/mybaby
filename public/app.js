@@ -1136,8 +1136,10 @@ if ("serviceWorker" in navigator) {
 }
 
 // ---------- Шум для сна ----------
+// Играем через Web Audio: файл декодируется целиком и крутится сэмпл-в-сэмпл
+// (loop = true). У <audio loop> на стыке файла есть щель в несколько мс —
+// на коротком лупе она слышна как тик.
 const NOISE_KEY = "mybaby.noise";
-const noiseAudio = $("noise-audio");
 const noiseCard = $("noise-card");
 const noiseBtn = $("noise-toggle");
 const noiseIcon = $("noise-icon");
@@ -1163,14 +1165,76 @@ let noiseSrc = DEFAULT_SRC;
 // Таймер автоотключения: момент времени, когда выключить (0 — без таймера)
 let noiseStopAt = 0;
 
+let noiseVolumeValue = 0.6;
+let noiseCtx = null;
+let noiseGain = null;
+let noiseNode = null; // AudioBufferSourceNode текущего звука
+let noisePlaying = false;
+let noiseOffset = 0; // позиция в буфере — чтобы пауза/продолжение не сбивались
+let noiseStartedAt = 0; // noiseCtx.currentTime в момент старта
+const noiseBuffers = new Map(); // src -> AudioBuffer (декодированный звук)
+
+const ensureNoiseCtx = () => {
+  if (noiseCtx) return noiseCtx;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  noiseCtx = new Ctx();
+  noiseGain = noiseCtx.createGain();
+  noiseGain.gain.value = noiseVolumeValue;
+  noiseGain.connect(noiseCtx.destination);
+  return noiseCtx;
+};
+
+const applyNoiseVolume = () => {
+  if (!noiseGain || !noiseCtx) return;
+  // плавно, иначе ползунок громкости щёлкает
+  noiseGain.gain.setTargetAtTime(noiseVolumeValue, noiseCtx.currentTime, 0.02);
+};
+
+// Файл качается один раз и декодируется в память — дальше луп бесплатный
+const loadNoiseBuffer = async (src) => {
+  const cached = noiseBuffers.get(src);
+  if (cached) return cached;
+  const res = await fetch(src);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const decoded = await ensureNoiseCtx().decodeAudioData(await res.arrayBuffer());
+  noiseBuffers.set(src, decoded);
+  return decoded;
+};
+
+const stopNoiseNode = () => {
+  if (noiseNode) {
+    try {
+      noiseNode.stop();
+    } catch {
+      /* уже остановлен */
+    }
+    noiseNode.disconnect();
+    noiseNode = null;
+  }
+  noisePlaying = false;
+};
+
+const playNoiseNode = (buffer, offset) => {
+  stopNoiseNode();
+  noiseNode = noiseCtx.createBufferSource();
+  noiseNode.buffer = buffer;
+  noiseNode.loop = true; // точный бесшовный луп по сэмплам
+  noiseNode.connect(noiseGain);
+  noiseStartedAt = noiseCtx.currentTime;
+  noiseOffset = offset % buffer.duration;
+  noiseNode.start(0, noiseOffset);
+  noisePlaying = true;
+};
+
 const saveNoise = () => {
   try {
     localStorage.setItem(
       NOISE_KEY,
       JSON.stringify({
-        volume: noiseAudio.volume,
+        volume: noiseVolumeValue,
         offAfter: Number(noiseOffAfter.value),
-        playing: !noiseAudio.paused,
+        playing: noisePlaying,
         src: noiseSrc,
       })
     );
@@ -1185,7 +1249,7 @@ const fmtLeft = (ms) => {
 };
 
 const renderNoise = () => {
-  const playing = !noiseAudio.paused;
+  const playing = noisePlaying;
   noiseCard.classList.toggle("playing", playing);
   noiseIcon.textContent = playing ? "❚❚" : "▶";
   noiseLabel.textContent = playing ? "Пауза" : "Включить";
@@ -1201,7 +1265,7 @@ const renderNoise = () => {
     btn.setAttribute("aria-pressed", String(active));
   }
 
-  const vol = noiseAudio.muted ? 0 : noiseAudio.volume;
+  const vol = noiseVolumeValue;
   noiseVolIcon.textContent = vol === 0 ? "🔇" : vol < 0.5 ? "🔉" : "🔊";
   noiseVolume.value = String(Math.round(vol * 100));
 
@@ -1217,74 +1281,88 @@ const renderNoise = () => {
 // таймер автоотключения остаётся прежним (смена не продлевает сон)
 const selectNoiseSrc = (src, { autoplay = false, save = true } = {}) => {
   if (!src) return;
+  const wasPlaying = noisePlaying;
+  if (src !== noiseSrc) {
+    stopNoiseNode();
+    noiseOffset = 0; // новый звук — с начала
+  }
   noiseSrc = src;
-  noiseAudio.src = src;
   renderNoise();
   if (save) saveNoise();
-  if (autoplay) {
-    noiseAudio.play().catch(() => {
-      noiseStopAt = 0;
-      renderNoise();
-    });
-  }
+  if (autoplay || wasPlaying) startNoise();
 };
 
-const armNoiseTimer = () => {
+const armNoiseTimer = ({ force = false } = {}) => {
+  // уже взведён — смена звука или пауза его не продлевают
+  if (noiseStopAt && !force) return;
   const minutes = Number(noiseOffAfter.value);
   noiseStopAt = minutes > 0 ? Date.now() + minutes * 60000 : 0;
 };
 
-const startNoise = () => {
+const startNoise = async () => {
+  const ctx = ensureNoiseCtx();
+  if (!ctx) {
+    noiseState.textContent = "браузер не умеет Web Audio";
+    return;
+  }
+  // браузер может держать контекст на паузе до действия пользователя
+  if (ctx.state === "suspended") await ctx.resume();
+
+  const src = noiseSrc;
   armNoiseTimer();
-  noiseAudio
-    .play()
-    .catch(() => {
-      // автозапуск без действия пользователя браузер может запретить
-      noiseStopAt = 0;
-      renderNoise();
-    });
+  renderNoise();
+
+  let buffer;
+  try {
+    buffer = await loadNoiseBuffer(src);
+  } catch {
+    noiseStopAt = 0;
+    noisePlaying = false;
+    renderNoise();
+    noiseState.textContent = "файл не загрузился";
+    return;
+  }
+  if (noiseSrc !== src) return; // пока грузили — переключили звук
+
+  applyNoiseVolume();
+  playNoiseNode(buffer, noiseOffset);
+  renderNoise();
+  saveNoise();
 };
 
-const stopNoise = () => {
-  noiseStopAt = 0;
-  noiseAudio.pause();
+const stopNoise = ({ keepTimer = false } = {}) => {
+  if (noiseNode && noiseCtx) {
+    const dur = noiseNode.buffer?.duration || 1;
+    noiseOffset = (noiseOffset + (noiseCtx.currentTime - noiseStartedAt)) % dur;
+  }
+  stopNoiseNode();
+  if (!keepTimer) noiseStopAt = 0;
+  renderNoise();
+  saveNoise();
 };
 
 noiseBtn.addEventListener("click", () => {
-  if (noiseAudio.paused) startNoise();
-  else stopNoise();
+  if (noisePlaying) stopNoise();
+  else startNoise();
 });
 
 for (const btn of noiseSrcBtns) {
   btn.addEventListener("click", () => {
     if (btn.dataset.src === noiseSrc) return;
     // если шум уже играет — переключаем на лету, без паузы
-    selectNoiseSrc(btn.dataset.src, { autoplay: !noiseAudio.paused });
+    selectNoiseSrc(btn.dataset.src, { autoplay: noisePlaying });
   });
 }
 
-noiseAudio.addEventListener("play", () => {
-  renderNoise();
-  saveNoise();
-});
-noiseAudio.addEventListener("pause", () => {
-  renderNoise();
-  saveNoise();
-});
-noiseAudio.addEventListener("error", () => {
-  noiseState.textContent = "файл не загрузился";
-});
-
 noiseVolume.addEventListener("input", () => {
-  const vol = Number(noiseVolume.value) / 100;
-  noiseAudio.muted = vol === 0;
-  noiseAudio.volume = vol;
+  noiseVolumeValue = Number(noiseVolume.value) / 100;
+  applyNoiseVolume();
   renderNoise();
   saveNoise();
 });
 
 noiseOffAfter.addEventListener("change", () => {
-  if (!noiseAudio.paused) armNoiseTimer();
+  if (noisePlaying) armNoiseTimer({ force: true });
   else noiseStopAt = 0;
   renderNoise();
   saveNoise();
@@ -1293,7 +1371,7 @@ noiseOffAfter.addEventListener("change", () => {
 // Восстановление настроек + автоотключение
 (() => {
   const vol = typeof noiseSettings.volume === "number" ? noiseSettings.volume : 0.6;
-  noiseAudio.volume = Math.min(1, Math.max(0, vol));
+  noiseVolumeValue = Math.min(1, Math.max(0, vol));
   if (noiseSettings.offAfter !== undefined) noiseOffAfter.value = String(noiseSettings.offAfter);
 
   // выбранный звук запоминаем между запусками
@@ -1307,7 +1385,7 @@ noiseOffAfter.addEventListener("change", () => {
     const resume = (ev) => {
       document.removeEventListener("pointerdown", resume);
       if (ev.target?.closest?.("#noise-card")) return; // клик по плееру обработает кнопка
-      if (noiseAudio.paused) startNoise();
+      if (!noisePlaying) startNoise();
     };
     document.addEventListener("pointerdown", resume);
   }
@@ -1315,8 +1393,8 @@ noiseOffAfter.addEventListener("change", () => {
 
 setInterval(() => {
   if (!noiseStopAt) return;
-  // не сбрасываем таймер на паузе: иначе он потеряется в момент
-  // переключения звука, когда <audio> на долю секунды «на паузе»
+  // таймер не сбрасываем на паузе: иначе он теряется в момент
+  // переключения звука, когда воспроизведение на миг прерывается
   if (Date.now() >= noiseStopAt) {
     stopNoise();
     saveNoise();
