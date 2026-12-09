@@ -1135,7 +1135,7 @@ if ("serviceWorker" in navigator) {
   });
 }
 
-// ---------- Белый шум ----------
+// ---------- Шум для сна ----------
 const NOISE_KEY = "mybaby.noise";
 const noiseAudio = $("noise-audio");
 const noiseCard = $("noise-card");
@@ -1147,6 +1147,8 @@ const noiseVolume = $("noise-volume");
 const noiseVolIcon = $("noise-vol-icon");
 const noiseOffAfter = $("noise-off-after");
 const noiseCountdown = $("noise-countdown");
+const noiseSrcBtns = Array.from(document.querySelectorAll(".noise-src"));
+const DEFAULT_SRC = noiseSrcBtns[0]?.dataset.src ?? "white_noise.mp3";
 
 const noiseSettings = (() => {
   try {
@@ -1156,6 +1158,8 @@ const noiseSettings = (() => {
   }
 })();
 
+// Текущий выбранный звук (файл лежит рядом с index.html)
+let noiseSrc = DEFAULT_SRC;
 // Таймер автоотключения: момент времени, когда выключить (0 — без таймера)
 let noiseStopAt = 0;
 
@@ -1167,6 +1171,7 @@ const saveNoise = () => {
         volume: noiseAudio.volume,
         offAfter: Number(noiseOffAfter.value),
         playing: !noiseAudio.paused,
+        src: noiseSrc,
       })
     );
   } catch {
@@ -1186,9 +1191,15 @@ const renderNoise = () => {
   noiseLabel.textContent = playing ? "Пауза" : "Включить";
   noiseBtn.setAttribute(
     "aria-label",
-    playing ? "Поставить белый шум на паузу" : "Включить белый шум"
+    playing ? "Поставить шум на паузу" : "Включить шум"
   );
   noiseState.textContent = playing ? "играет" : "выключен";
+
+  for (const btn of noiseSrcBtns) {
+    const active = btn.dataset.src === noiseSrc;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  }
 
   const vol = noiseAudio.muted ? 0 : noiseAudio.volume;
   noiseVolIcon.textContent = vol === 0 ? "🔇" : vol < 0.5 ? "🔉" : "🔊";
@@ -1199,6 +1210,22 @@ const renderNoise = () => {
     noiseCountdown.classList.remove("hidden");
   } else {
     noiseCountdown.classList.add("hidden");
+  }
+};
+
+// Смена звука: если играло — продолжаем играть уже новый,
+// таймер автоотключения остаётся прежним (смена не продлевает сон)
+const selectNoiseSrc = (src, { autoplay = false, save = true } = {}) => {
+  if (!src) return;
+  noiseSrc = src;
+  noiseAudio.src = src;
+  renderNoise();
+  if (save) saveNoise();
+  if (autoplay) {
+    noiseAudio.play().catch(() => {
+      noiseStopAt = 0;
+      renderNoise();
+    });
   }
 };
 
@@ -1227,6 +1254,14 @@ noiseBtn.addEventListener("click", () => {
   if (noiseAudio.paused) startNoise();
   else stopNoise();
 });
+
+for (const btn of noiseSrcBtns) {
+  btn.addEventListener("click", () => {
+    if (btn.dataset.src === noiseSrc) return;
+    // если шум уже играет — переключаем на лету, без паузы
+    selectNoiseSrc(btn.dataset.src, { autoplay: !noiseAudio.paused });
+  });
+}
 
 noiseAudio.addEventListener("play", () => {
   renderNoise();
@@ -1260,7 +1295,12 @@ noiseOffAfter.addEventListener("change", () => {
   const vol = typeof noiseSettings.volume === "number" ? noiseSettings.volume : 0.6;
   noiseAudio.volume = Math.min(1, Math.max(0, vol));
   if (noiseSettings.offAfter !== undefined) noiseOffAfter.value = String(noiseSettings.offAfter);
-  renderNoise();
+
+  // выбранный звук запоминаем между запусками
+  const saved = noiseSrcBtns.some((b) => b.dataset.src === noiseSettings.src)
+    ? noiseSettings.src
+    : DEFAULT_SRC;
+  selectNoiseSrc(saved, { save: false });
 
   // Если шум играл до перезагрузки — возобновляем после первого касания
   if (noiseSettings.playing) {
@@ -1275,11 +1315,8 @@ noiseOffAfter.addEventListener("change", () => {
 
 setInterval(() => {
   if (!noiseStopAt) return;
-  if (noiseAudio.paused) {
-    noiseStopAt = 0;
-    renderNoise();
-    return;
-  }
+  // не сбрасываем таймер на паузе: иначе он потеряется в момент
+  // переключения звука, когда <audio> на долю секунды «на паузе»
   if (Date.now() >= noiseStopAt) {
     stopNoise();
     saveNoise();

@@ -29,6 +29,7 @@ import indexHtml from "../public/index.html" with { type: "file" };
 import styleCss from "../public/style.css" with { type: "file" };
 import appJs from "../public/app.js" with { type: "file" };
 import whiteNoiseMp3 from "../public/white_noise.mp3" with { type: "file" };
+import wombMp3 from "../public/womb.mp3" with { type: "file" };
 import manifestJson from "../public/manifest.webmanifest" with { type: "file" };
 import swJs from "../public/sw.js" with { type: "file" };
 import iconSvg from "../public/icons/icon.svg" with { type: "file" };
@@ -81,6 +82,12 @@ const serveStatic = (pathname: string, path: string) => {
       "cache-control": isImage ? "public, max-age=86400" : "no-cache",
     },
   });
+};
+
+// Звуки для плеера на главной
+const MEDIA_FILES: Record<string, string> = {
+  "/white_noise.mp3": whiteNoiseMp3 as unknown as string,
+  "/womb.mp3": wombMp3 as unknown as string,
 };
 
 // Медиа отдаём отдельно — с поддержкой Range, иначе браузер
@@ -363,9 +370,8 @@ const server = Bun.serve({
     }
 
     // ---------- Медиа ----------
-    if (pathname === "/white_noise.mp3") {
-      return serveMedia(req, whiteNoiseMp3 as unknown as string, "audio/mpeg");
-    }
+    const media = MEDIA_FILES[pathname];
+    if (media) return serveMedia(req, media, "audio/mpeg");
 
     // ---------- Статика ----------
     const asset = STATIC_FILES[pathname];

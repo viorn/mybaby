@@ -33,8 +33,12 @@
       <!-- Белый шум -->
       <section class="noise" id="noise-card">
         <div class="noise-head">
-          <h2>🎧 Белый шум</h2>
+          <h2>🎧 Шум для сна</h2>
           <span id="noise-state" class="noise-state">выключен</span>
+        </div>
+        <div class="noise-sources" role="group" aria-label="Тип шума">
+          <button class="noise-src active" type="button" data-src="white_noise.mp3" title="Ровный шум-шипение">Белый шум</button>
+          <button class="noise-src" type="button" data-src="womb.mp3" title="Приглушённый шум, похожий на звуки в животе у мамы">Утроба</button>
         </div>
         <div class="noise-controls">
           <button id="noise-toggle" class="noise-btn" type="button" aria-label="Включить белый шум">
@@ -59,7 +63,7 @@
           </label>
           <span id="noise-countdown" class="noise-countdown hidden"></span>
         </div>
-        <audio id="noise-audio" src="white_noise.mp3" loop preload="none"></audio>
+        <audio id="noise-audio" loop preload="none"></audio>
       </section>
 
       <!-- Обзор дня -->
