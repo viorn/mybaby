@@ -29,8 +29,22 @@ src/server.ts   — HTTP-сервер: REST API + статика (встраив
 src/db.ts       — SQLite: таблица entries (started_at, ended_at, note)
 public/         — фронтенд (index.html, style.css, app.js)
 public/manifest.webmanifest, public/sw.js, public/icons/ — установка как приложение (PWA)
-public/white_noise.mp3 — белый шум (моно, 64 kbps)
-public/womb.mp3        — шум «утроба» (моно, 64 kbps)
+public/white_noise.mp3 — белый шум (моно, 64 kbps, ~29 мин)
+public/womb.mp3        — шум «утроба» (моно, 64 kbps, ~29 мин)
+```
+
+Звуки подготовлены как **бесшовный луп**: фейды в начале и в конце исходника срезаны,
+а хвост подмешан к началу (кроссфейд с равной мощностью), поэтому переход с конца
+файла на начало не слышен. Пересобрать из любого исходника:
+
+```bash
+# A/B — границы ровной части (без фейдов), C — длина кроссфейда, H = (B-A)-C
+ffmpeg -y -i source.mp3 -filter_complex "\
+[0:a]atrim=start=6:end=1790,asetpts=N/SR/TB,asplit=2[x][y];\
+[x]atrim=start=0:end=1774,asetpts=N/SR/TB,afade=t=in:st=1:d=10[head];\
+[y]atrim=start=1773:end=1784,asetpts=N/SR/TB,afade=t=out:st=1:d=10[tail];\
+[tail][head]amix=inputs=2:duration=longest:normalize=0[out]" \
+  -map "[out]" -ac 1 -ar 44100 -c:a libmp3lame -b:a 64k public/white_noise.mp3
 ```
 
 ## Запуск
