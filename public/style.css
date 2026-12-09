@@ -484,4 +484,104 @@ dialog h3 { margin-bottom: 4px; font-size: 1rem; }
   background: var(--accent-soft);
 }
 
+/* ---- Белый шум ---- */
+.noise {
+  margin: 20px 0 24px;
+  padding: 18px 20px 20px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+}
+.noise.playing {
+  border-color: var(--accent);
+  background: linear-gradient(180deg, var(--accent-soft), #fff 70%);
+}
+
+.noise-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.noise-state {
+  font-size: 0.8rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.noise.playing .noise-state { color: var(--accent); font-weight: 600; }
+
+.noise-controls {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.noise-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  font: inherit;
+  font-size: 1rem;
+  padding: 12px 22px;
+  border: none;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+.noise-btn:hover { opacity: 0.85; }
+.noise.playing .noise-btn { background: #fff; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.noise-icon { font-size: 0.9em; line-height: 1; }
+.noise.playing .noise-icon { animation: noise-pulse 2.4s ease-in-out infinite; }
+
+@keyframes noise-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.88); }
+}
+
+.noise-vol {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 1rem;
+}
+.noise-vol input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.noise-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.noise-foot label { display: flex; align-items: center; gap: 8px; }
+.noise-foot select {
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--fg);
+  cursor: pointer;
+}
+.noise-countdown { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 380px) {
+  .noise-controls { flex-wrap: wrap; }
+  .noise-btn { flex: 1 1 100%; justify-content: center; }
+}
+
 .hidden { display: none !important; }

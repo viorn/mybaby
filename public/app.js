@@ -46,6 +46,51 @@ let active = null;
 let editingId = null;
 let tickTimer = null;
 
+// «Обзор дня» за выбранные сутки: если сутки в прошлом и их нет в последних
+// записях — грузим диапазон с сервера, а не фильтруем усечённый список
+let overviewDate = "";
+let overviewEntries = [];
+let overviewFeedings = [];
+let overviewPoops = [];
+
+// «Неделя»: полная выборка за диапазон (без лимита), грузится при открытии вкладки
+let weekRangeEntries = [];
+let weekRangeFeedings = [];
+let weekRangePoops = [];
+let weekRangeLoaded = false;
+
+const todayStr = () => toLocalInput(new Date().toISOString()).slice(0, 10);
+
+const fmtDay = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+const dayData = () =>
+  overviewDate
+    ? { entries: overviewEntries, feedings: overviewFeedings, poops: overviewPoops }
+    : { entries, feedings, poops };
+
+const loadDayOverview = async (dateStr) => {
+  const q = (p) => `/api/${p}?from=${encodeURIComponent(dateStr)}&to=${encodeURIComponent(dateStr)}`;
+  const [e, f, p] = await Promise.all([api(q("entries")), api(q("feedings")), api(q("poops"))]);
+  overviewEntries = e ?? [];
+  overviewFeedings = f ?? [];
+  overviewPoops = p ?? [];
+};
+
+const loadWeekRange = async (offset) => {
+  const ws = startOfWeek(offset);
+  const we = new Date(ws);
+  we.setDate(we.getDate() + 7);
+  const from = new Date(ws);
+  from.setDate(from.getDate() - 1); // +1 сутки — поймать ночной сон через полночь
+  const to = new Date(we.getTime() - DAY_MS); // we — понедельник 00:00, «до» = воскресенье
+  const q = (p) => `/api/${p}?from=${fmtDay(from)}&to=${fmtDay(to)}`;
+  const [e, f, p] = await Promise.all([api(q("entries")), api(q("feedings")), api(q("poops"))]);
+  weekRangeEntries = e ?? [];
+  weekRangeFeedings = f ?? [];
+  weekRangePoops = p ?? [];
+  weekRangeLoaded = true;
+};
+
 // ---------- timer ----------
 const lastEndedAt = () => entries.find((e) => e.ended_at)?.ended_at;
 
@@ -167,9 +212,9 @@ for (const id of ["timer-status", "home-status"]) {
 
 // Сон по календарным суткам: пересечение интервалов сна с каждым днём.
 // Ночной сон через полночь делится между сутками; активный сон считается до «сейчас».
-const sleepMsByDay = (fromTs = -Infinity, toTs = Infinity) => {
+const sleepMsByDay = (fromTs = -Infinity, toTs = Infinity, list = entries) => {
   const totals = new Map();
-  for (const e of entries) {
+  for (const e of list) {
     let s = Math.max(new Date(e.started_at).getTime(), fromTs);
     const en = Math.min(e.ended_at ? new Date(e.ended_at).getTime() : Date.now(), toTs);
     if (s >= en) continue;
@@ -255,6 +300,7 @@ const showTab = (name) => {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
   }
   closeMoreMenu();
+  if (name === "week") loadWeekRange(weekOffset).then(renderWeek);
 };
 
 // ---------- выпадающее меню «Ещё» ----------
@@ -740,6 +786,7 @@ const renderDay = () => {
   }
   const d = $("home-day-date").value;
   if (!d) return;
+  const { entries: dayEntries, feedings: dayFeedings } = dayData();
 
   const dayStart = new Date(`${d}T00:00:00`).getTime();
   const dayEnd = dayStart + DAY_MS;
@@ -772,7 +819,7 @@ const renderDay = () => {
 
   // Сегменты сна (обрезаем по границам дня, включая сон с прошлых суток)
   let sleepMs = 0;
-  for (const e of entries) {
+  for (const e of dayEntries) {
     const s = new Date(e.started_at).getTime();
     const en = e.ended_at ? new Date(e.ended_at).getTime() : now;
     const segStart = Math.max(s, dayStart);
@@ -791,7 +838,7 @@ const renderDay = () => {
 
   // Метки кормлений
   let dayMl = 0;
-  for (const fd of feedings) {
+  for (const fd of dayFeedings) {
     const t = new Date(fd.at).getTime();
     if (t < dayStart || t >= dayEnd) continue;
     dayMl += fd.amount_ml;
@@ -809,7 +856,17 @@ const renderDay = () => {
   `;
 };
 
-$("home-day-date").addEventListener("change", renderDay);
+$("home-day-date").addEventListener("change", () => {
+  const d = $("home-day-date").value;
+  if (!d) return;
+  if (d === todayStr()) {
+    overviewDate = "";
+    renderDay();
+  } else {
+    overviewDate = d;
+    loadDayOverview(d).then(renderDay);
+  }
+});
 
 // Пересчитываем схему подписей часов при изменении ширины экрана
 let resizeTimer = null;
@@ -842,6 +899,8 @@ const renderWeek = () => {
   we.setDate(we.getDate() + 7);
   const wsT = ws.getTime();
   const weT = we.getTime();
+  const { entries: wEntries, feedings: wFeedings, poops: wPoops } =
+    weekRangeLoaded ? { entries: weekRangeEntries, feedings: weekRangeFeedings, poops: weekRangePoops } : { entries, feedings, poops };
   const now = Date.now();
   const fmtShort = (d) => d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
 
@@ -849,9 +908,9 @@ const renderWeek = () => {
   $("week-next").disabled = weekOffset >= 0;
 
   // --- агрегация по дням недели ---
-  const sleepByDay = sleepMsByDay(wsT, weT);
+  const sleepByDay = sleepMsByDay(wsT, weT, wEntries);
   const feedByDay = new Map(); // toDateString -> { count, ml }
-  for (const f of feedings) {
+  for (const f of wFeedings) {
     const t = new Date(f.at).getTime();
     if (t < wsT || t >= weT) continue;
     const key = new Date(t).toDateString();
@@ -861,7 +920,7 @@ const renderWeek = () => {
     feedByDay.set(key, cur);
   }
   const poopByDay = new Map(); // toDateString -> count
-  for (const p of poops) {
+  for (const p of wPoops) {
     const t = new Date(p.at).getTime();
     if (t < wsT || t >= weT) continue;
     const key = new Date(t).toDateString();
@@ -914,9 +973,16 @@ const renderWeek = () => {
       <td>${poopByDay.get(key) ?? "—"}</td>
     `;
     tr.addEventListener("click", () => {
-      $("home-day-date").value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-      renderDay();
-      showTab("home");
+      const dd = fmtDay(d);
+      $("home-day-date").value = dd;
+      if (dd === todayStr()) {
+        overviewDate = "";
+        renderDay();
+        showTab("home");
+      } else {
+        overviewDate = dd;
+        loadDayOverview(dd).then(() => { renderDay(); showTab("home"); });
+      }
     });
     tbody.appendChild(tr);
   }
@@ -951,11 +1017,11 @@ const renderWeek = () => {
 
 $("week-prev").addEventListener("click", () => {
   weekOffset -= 1;
-  renderWeek();
+  loadWeekRange(weekOffset).then(renderWeek);
 });
 $("week-next").addEventListener("click", () => {
   weekOffset += 1;
-  renderWeek();
+  loadWeekRange(weekOffset).then(renderWeek);
 });
 
 // ---------- главная: действия ----------
@@ -1027,6 +1093,8 @@ const refresh = async () => {
   renderFeedingJournal();
   renderLastFeeding();
   renderToiletJournal();
+  if (overviewDate) await loadDayOverview(overviewDate);
+  if (weekRangeLoaded) await loadWeekRange(weekOffset);
   renderDay();
   renderWeek();
   refreshOpenFormTimes();
@@ -1053,4 +1121,168 @@ connectWs();
 setInterval(() => {
   tick();
   if (entries.some((e) => !e.ended_at)) renderJournal(); // обновляем длительность активных
+}, 1000);
+
+// ---------- PWA: установка отдельным окном ----------
+// SW нужен только для того, чтобы Chrome предложил «Установить приложение»
+// (отдельное окно без браузерной обвязки). Работает только на localhost/HTTPS —
+// по IP из локальной сети браузер считает источник небезопасным и SW не регистрирует.
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {
+      /* не критично: приложение работает и без SW */
+    });
+  });
+}
+
+// ---------- Белый шум ----------
+const NOISE_KEY = "mybaby.noise";
+const noiseAudio = $("noise-audio");
+const noiseCard = $("noise-card");
+const noiseBtn = $("noise-toggle");
+const noiseIcon = $("noise-icon");
+const noiseLabel = $("noise-label");
+const noiseState = $("noise-state");
+const noiseVolume = $("noise-volume");
+const noiseVolIcon = $("noise-vol-icon");
+const noiseOffAfter = $("noise-off-after");
+const noiseCountdown = $("noise-countdown");
+
+const noiseSettings = (() => {
+  try {
+    return JSON.parse(localStorage.getItem(NOISE_KEY) ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+})();
+
+// Таймер автоотключения: момент времени, когда выключить (0 — без таймера)
+let noiseStopAt = 0;
+
+const saveNoise = () => {
+  try {
+    localStorage.setItem(
+      NOISE_KEY,
+      JSON.stringify({
+        volume: noiseAudio.volume,
+        offAfter: Number(noiseOffAfter.value),
+        playing: !noiseAudio.paused,
+      })
+    );
+  } catch {
+    /* приватный режим — не критично */
+  }
+};
+
+const fmtLeft = (ms) => {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(total / 60)}:${pad(total % 60)}`;
+};
+
+const renderNoise = () => {
+  const playing = !noiseAudio.paused;
+  noiseCard.classList.toggle("playing", playing);
+  noiseIcon.textContent = playing ? "❚❚" : "▶";
+  noiseLabel.textContent = playing ? "Пауза" : "Включить";
+  noiseBtn.setAttribute(
+    "aria-label",
+    playing ? "Поставить белый шум на паузу" : "Включить белый шум"
+  );
+  noiseState.textContent = playing ? "играет" : "выключен";
+
+  const vol = noiseAudio.muted ? 0 : noiseAudio.volume;
+  noiseVolIcon.textContent = vol === 0 ? "🔇" : vol < 0.5 ? "🔉" : "🔊";
+  noiseVolume.value = String(Math.round(vol * 100));
+
+  if (playing && noiseStopAt) {
+    noiseCountdown.textContent = `выключится через ${fmtLeft(noiseStopAt - Date.now())}`;
+    noiseCountdown.classList.remove("hidden");
+  } else {
+    noiseCountdown.classList.add("hidden");
+  }
+};
+
+const armNoiseTimer = () => {
+  const minutes = Number(noiseOffAfter.value);
+  noiseStopAt = minutes > 0 ? Date.now() + minutes * 60000 : 0;
+};
+
+const startNoise = () => {
+  armNoiseTimer();
+  noiseAudio
+    .play()
+    .catch(() => {
+      // автозапуск без действия пользователя браузер может запретить
+      noiseStopAt = 0;
+      renderNoise();
+    });
+};
+
+const stopNoise = () => {
+  noiseStopAt = 0;
+  noiseAudio.pause();
+};
+
+noiseBtn.addEventListener("click", () => {
+  if (noiseAudio.paused) startNoise();
+  else stopNoise();
+});
+
+noiseAudio.addEventListener("play", () => {
+  renderNoise();
+  saveNoise();
+});
+noiseAudio.addEventListener("pause", () => {
+  renderNoise();
+  saveNoise();
+});
+noiseAudio.addEventListener("error", () => {
+  noiseState.textContent = "файл не загрузился";
+});
+
+noiseVolume.addEventListener("input", () => {
+  const vol = Number(noiseVolume.value) / 100;
+  noiseAudio.muted = vol === 0;
+  noiseAudio.volume = vol;
+  renderNoise();
+  saveNoise();
+});
+
+noiseOffAfter.addEventListener("change", () => {
+  if (!noiseAudio.paused) armNoiseTimer();
+  else noiseStopAt = 0;
+  renderNoise();
+  saveNoise();
+});
+
+// Восстановление настроек + автоотключение
+(() => {
+  const vol = typeof noiseSettings.volume === "number" ? noiseSettings.volume : 0.6;
+  noiseAudio.volume = Math.min(1, Math.max(0, vol));
+  if (noiseSettings.offAfter !== undefined) noiseOffAfter.value = String(noiseSettings.offAfter);
+  renderNoise();
+
+  // Если шум играл до перезагрузки — возобновляем после первого касания
+  if (noiseSettings.playing) {
+    const resume = (ev) => {
+      document.removeEventListener("pointerdown", resume);
+      if (ev.target?.closest?.("#noise-card")) return; // клик по плееру обработает кнопка
+      if (noiseAudio.paused) startNoise();
+    };
+    document.addEventListener("pointerdown", resume);
+  }
+})();
+
+setInterval(() => {
+  if (!noiseStopAt) return;
+  if (noiseAudio.paused) {
+    noiseStopAt = 0;
+    renderNoise();
+    return;
+  }
+  if (Date.now() >= noiseStopAt) {
+    stopNoise();
+    saveNoise();
+  }
+  renderNoise();
 }, 1000);

@@ -4,7 +4,13 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Сон малыша</title>
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>%F0%9F%8C%99</text></svg>" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#6b7fd7" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Сон малыша" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
   <link rel="stylesheet" href="style.css" />
 </head>
 <body>
@@ -24,6 +30,38 @@
 
     <!-- ==================== ГЛАВНАЯ ==================== -->
     <div id="tab-home">
+      <!-- Белый шум -->
+      <section class="noise" id="noise-card">
+        <div class="noise-head">
+          <h2>🎧 Белый шум</h2>
+          <span id="noise-state" class="noise-state">выключен</span>
+        </div>
+        <div class="noise-controls">
+          <button id="noise-toggle" class="noise-btn" type="button" aria-label="Включить белый шум">
+            <span id="noise-icon" class="noise-icon">▶</span>
+            <span id="noise-label">Включить</span>
+          </button>
+          <label class="noise-vol" title="Громкость">
+            <span id="noise-vol-icon">🔊</span>
+            <input id="noise-volume" type="range" min="0" max="100" step="1" value="60"
+                   aria-label="Громкость белого шума" />
+          </label>
+        </div>
+        <div class="noise-foot">
+          <label>Стоп через
+            <select id="noise-off-after">
+              <option value="0">не выключать</option>
+              <option value="15">15 мин</option>
+              <option value="30">30 мин</option>
+              <option value="60">1 час</option>
+              <option value="120">2 часа</option>
+            </select>
+          </label>
+          <span id="noise-countdown" class="noise-countdown hidden"></span>
+        </div>
+        <audio id="noise-audio" src="white_noise.mp3" loop preload="none"></audio>
+      </section>
+
       <!-- Обзор дня -->
       <section class="timer day-section">
         <h2>📊 Обзор дня</h2>

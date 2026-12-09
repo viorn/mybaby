@@ -52,10 +52,9 @@ export const getActive = (): Entry | undefined =>
     .query<Entry, []>("SELECT * FROM entries WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1")
     .get() ?? undefined;
 
-export const listEntries = (limit = 200): Entry[] =>
-  db
-    .query<Entry, [number]>("SELECT * FROM entries ORDER BY started_at DESC LIMIT ?")
-    .all(limit);
+// Без лимита: журнал и обзоры должны показывать всю историю, а не последние 200
+export const listEntries = (): Entry[] =>
+  db.query<Entry, []>("SELECT * FROM entries ORDER BY started_at DESC").all();
 
 // Выборка за диапазон дат (границы — ISO-строки, сравнение лексикографическое)
 export const listEntriesRange = (fromIso: string, toIso: string): Entry[] =>
@@ -79,15 +78,26 @@ export const createEntry = (
     )
     .get(startedAt, endedAt, note)!;
 
-export const startSleep = (startedAt: string, note = ""): Entry =>
-  createEntry(startedAt, null, note);
-
-export const stopSleep = (id: number, endedAt: string): Entry | undefined =>
+// Атомарный старт: вставка происходит только если активного сна нет.
+// SQLite сериализует записи (WAL, один пишущий), поэтому WHERE NOT EXISTS
+// внутри одного INSERT не даёт двум параллельным клиентам открыть два сна.
+export const startSleep = (startedAt: string, note = ""): Entry | undefined =>
   db
-    .query<Entry, [string, number]>(
-      "UPDATE entries SET ended_at = ? WHERE id = ? AND ended_at IS NULL RETURNING *"
+    .query<Entry, [string, string | null, string]>(
+      `INSERT INTO entries (started_at, ended_at, note)
+       SELECT ?, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM entries WHERE ended_at IS NULL)
+       RETURNING *`
     )
-    .get(endedAt, id) ?? undefined;
+    .get(startedAt, null, note) ?? undefined;
+
+// Атомарный стоп: завершаем единственный активный сон (ended_at IS NULL).
+export const stopSleep = (endedAt: string): Entry | undefined =>
+  db
+    .query<Entry, [string]>(
+      "UPDATE entries SET ended_at = ? WHERE ended_at IS NULL RETURNING *"
+    )
+    .get(endedAt) ?? undefined;
 
 export const updateEntry = (
   id: number,
@@ -105,10 +115,8 @@ export const deleteEntry = (id: number): boolean =>
   db.query("DELETE FROM entries WHERE id = ?").run(id).changes > 0;
 
 // ---------- Питание ----------
-export const listFeedings = (limit = 200): Feeding[] =>
-  db
-    .query<Feeding, [number]>("SELECT * FROM feedings ORDER BY at DESC LIMIT ?")
-    .all(limit);
+export const listFeedings = (): Feeding[] =>
+  db.query<Feeding, []>("SELECT * FROM feedings ORDER BY at DESC").all();
 
 export const getFeeding = (id: number): Feeding | undefined =>
   db.query<Feeding, [number]>("SELECT * FROM feedings WHERE id = ?").get(id) ?? undefined;
@@ -138,10 +146,8 @@ export const deleteFeeding = (id: number): boolean =>
   db.query("DELETE FROM feedings WHERE id = ?").run(id).changes > 0;
 
 // ---------- Покаканья ----------
-export const listPoops = (limit = 200): Poop[] =>
-  db
-    .query<Poop, [number]>("SELECT * FROM poops ORDER BY at DESC LIMIT ?")
-    .all(limit);
+export const listPoops = (): Poop[] =>
+  db.query<Poop, []>("SELECT * FROM poops ORDER BY at DESC").all();
 
 export const getPoop = (id: number): Poop | undefined =>
   db.query<Poop, [number]>("SELECT * FROM poops WHERE id = ?").get(id) ?? undefined;

@@ -28,6 +28,14 @@ import {
 import indexHtml from "../public/index.html" with { type: "file" };
 import styleCss from "../public/style.css" with { type: "file" };
 import appJs from "../public/app.js" with { type: "file" };
+import whiteNoiseMp3 from "../public/white_noise.mp3" with { type: "file" };
+import manifestJson from "../public/manifest.webmanifest" with { type: "file" };
+import swJs from "../public/sw.js" with { type: "file" };
+import iconSvg from "../public/icons/icon.svg" with { type: "file" };
+import icon192 from "../public/icons/icon-192.png" with { type: "file" };
+import icon512 from "../public/icons/icon-512.png" with { type: "file" };
+import iconMaskable512 from "../public/icons/icon-maskable-512.png" with { type: "file" };
+import appleTouchIcon from "../public/icons/apple-touch-icon.png" with { type: "file" };
 
 const PORT = Number(process.env.PORT ?? 3000);
 
@@ -38,6 +46,75 @@ const STATIC_FILES: Record<string, string> = {
   "/index.html": indexHtml as unknown as string,
   "/style.css": styleCss as unknown as string,
   "/app.js": appJs as unknown as string,
+  "/sw.js": swJs as unknown as string,
+  "/manifest.webmanifest": manifestJson as unknown as string,
+  "/icons/icon.svg": iconSvg as unknown as string,
+  "/icons/icon-192.png": icon192 as unknown as string,
+  "/icons/icon-512.png": icon512 as unknown as string,
+  "/icons/icon-maskable-512.png": iconMaskable512 as unknown as string,
+  "/icons/apple-touch-icon.png": appleTouchIcon as unknown as string,
+};
+
+// Bun угадывает тип по расширению не для всего, а манифесту в Chrome
+// жизненно важен application/manifest+json
+const CONTENT_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".mp3": "audio/mpeg",
+};
+
+const serveStatic = (pathname: string, path: string) => {
+  const dot = pathname.lastIndexOf(".");
+  const ext = dot === -1 ? ".html" : pathname.slice(dot).toLowerCase();
+  const isImage = ext === ".png" || ext === ".svg" || ext === ".ico";
+  return new Response(Bun.file(path), {
+    headers: {
+      "content-type": CONTENT_TYPES[ext] ?? "application/octet-stream",
+      // html/js/css не кэшируем жёстко: после обновления бинаря
+      // должна сразу открываться новая версия
+      "cache-control": isImage ? "public, max-age=86400" : "no-cache",
+    },
+  });
+};
+
+// Медиа отдаём отдельно — с поддержкой Range, иначе браузер
+// не умеет перематывать и не зацикливает <audio loop>
+const serveMedia = (req: Request, path: string, contentType: string) => {
+  const file = Bun.file(path);
+  const size = file.size;
+  const headers = new Headers({
+    "content-type": contentType,
+    "accept-ranges": "bytes",
+    "cache-control": "public, max-age=86400",
+  });
+
+  if (req.method === "HEAD") {
+    headers.set("content-length", String(size));
+    return new Response(null, { headers });
+  }
+
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.get("range")?.trim() ?? "");
+  if (!m) return new Response(file, { headers });
+
+  // bytes=-N — последние N байт, bytes=N- — от N до конца
+  const suffix = m[1] === "" && m[2] !== "";
+  let start = suffix ? Math.max(0, size - Number(m[2])) : m[1] === "" ? 0 : Number(m[1]);
+  let end = suffix ? size - 1 : m[2] === "" ? size - 1 : Number(m[2]);
+
+  if (start >= size || start > end) {
+    return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
+  }
+  end = Math.min(end, size - 1);
+
+  headers.set("content-range", `bytes ${start}-${end}/${size}`);
+  headers.set("content-length", String(end - start + 1));
+  return new Response(file.slice(start, end + 1), { status: 206, headers });
 };
 
 const json = (data: unknown, status = 200) =>
@@ -88,6 +165,9 @@ const server = Bun.serve({
       }
 
       if (pathname === "/api/entries" && req.method === "GET") {
+        const from = url.searchParams.get("from");
+        const to = url.searchParams.get("to");
+        if (from || to) return json(listEntriesRange(from ?? "0000-01-01", to ?? "9999-12-31"));
         return json(listEntries());
       }
 
@@ -181,6 +261,9 @@ const server = Bun.serve({
 
       // ---------- Питание ----------
       if (pathname === "/api/feedings" && req.method === "GET") {
+        const from = url.searchParams.get("from");
+        const to = url.searchParams.get("to");
+        if (from || to) return json(listFeedingsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
         return json(listFeedings());
       }
 
@@ -212,6 +295,9 @@ const server = Bun.serve({
 
       // ---------- Покаканья ----------
       if (pathname === "/api/poops" && req.method === "GET") {
+        const from = url.searchParams.get("from");
+        const to = url.searchParams.get("to");
+        if (from || to) return json(listPoopsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
         return json(listPoops());
       }
 
@@ -241,16 +327,15 @@ const server = Bun.serve({
       }
 
       if (pathname === "/api/timer/start" && req.method === "POST") {
-        if (getActive()) return json({ error: "Сон уже активен" }, 409);
         const created = startSleep(new Date().toISOString(), body.note ?? "");
+        if (!created) return json({ error: "Сон уже активен" }, 409);
         broadcast({ type: "changed" });
         return json(created, 201);
       }
 
       if (pathname === "/api/timer/stop" && req.method === "POST") {
-        const active = getActive();
-        if (!active) return json({ error: "Нет активного сна" }, 409);
-        const updated = stopSleep(active.id, new Date().toISOString());
+        const updated = stopSleep(new Date().toISOString());
+        if (!updated) return json({ error: "Нет активного сна" }, 409);
         broadcast({ type: "changed" });
         return json(updated);
       }
@@ -277,9 +362,14 @@ const server = Bun.serve({
       return json({ error: "Not found" }, 404);
     }
 
+    // ---------- Медиа ----------
+    if (pathname === "/white_noise.mp3") {
+      return serveMedia(req, whiteNoiseMp3 as unknown as string, "audio/mpeg");
+    }
+
     // ---------- Статика ----------
     const asset = STATIC_FILES[pathname];
-    if (asset) return new Response(Bun.file(asset));
+    if (asset) return serveStatic(pathname, asset);
 
     return new Response("Not found", { status: 404 });
   },

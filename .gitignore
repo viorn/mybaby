@@ -3,3 +3,14 @@ node_modules
 *.db-journal
 *.db-wal
 *.db-shm
+
+# Собранный бинарь и артефакты сборки
+mybaby
+build/
+dist/
+
+# Локальные планы/настройки инструментов
+.gigacode_vsc/
+
+# Исходный файл шума (в приложении используется сжатый public/white_noise.mp3)
+/white_noise.mp3
