@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8c9be6"/>
+      <stop offset="1" stop-color="#5b6dc7"/>
+    </linearGradient>
+    <mask id="moon">
+      <circle cx="256" cy="264" r="142" fill="#fff"/>
+      <circle cx="332" cy="206" r="126" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)"/>
+  <circle cx="256" cy="264" r="142" fill="#fff" mask="url(#moon)"/>
+  <circle cx="358" cy="150" r="12" fill="#fff" opacity=".85"/>
+  <circle cx="396" cy="202" r="7" fill="#fff" opacity=".6"/>
+  <circle cx="330" cy="108" r="5" fill="#fff" opacity=".5"/>
+</svg>
