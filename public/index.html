@@ -18,6 +18,7 @@
         <div id="more-menu" class="more-menu hidden">
           <button class="more-item" data-tab="week" type="button">📊 Неделя</button>
           <button class="more-item" data-tab="toilet" type="button">💩 Туалет</button>
+          <button class="more-item hidden" id="prediction-menu-item" data-tab="prediction" type="button">🔮 Предсказание</button>
         </div>
       </div>
     </nav>
@@ -197,6 +198,28 @@
           </div>
         </div>
         <ul id="toilet-journal"></ul>
+      </section>
+    </div>
+
+    <!-- ==================== ПРЕДСКАЗАНИЕ ==================== -->
+    <div id="tab-prediction" class="hidden">
+      <section class="timer prediction">
+        <div class="prediction-head">
+          <div class="prediction-title">
+            <h2>🔮 Предсказание</h2>
+            <div id="prediction-meta" class="feeding-hint"></div>
+          </div>
+          <button id="prediction-refresh" class="ghost-btn hidden">Обновить</button>
+        </div>
+        <div id="prediction-status" class="prediction-status hidden"></div>
+        <div id="prediction-empty" class="prediction-empty hidden">
+          <p>Примерный распорядок на ближайшие два дня по последним двум неделям сна, кормлений и туалета.</p>
+          <button id="prediction-generate" class="timer-btn">Сгенерировать прогноз</button>
+        </div>
+        <div id="prediction-body" class="prediction-body"></div>
+        <div class="prediction-disclaimer">
+          Прогноз сгенерирован ИИ и не является медицинской рекомендацией.
+        </div>
       </section>
     </div>
   </main>

@@ -485,3 +485,106 @@ dialog h3 { margin-bottom: 4px; font-size: 1rem; }
 }
 
 .hidden { display: none !important; }
+
+/* ---- Предсказание ---- */
+.prediction { text-align: left; }
+.prediction-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.prediction-title h2 { text-align: left; }
+.prediction-head .ghost-btn:disabled { color: var(--border); cursor: default; }
+
+.prediction-status {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 0.85rem;
+  text-align: left;
+}
+.prediction-status.error { background: #fbeeee; color: var(--danger); }
+
+.prediction-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  padding: 8px 0 4px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+.prediction-empty p { max-width: 380px; }
+
+.prediction-summary {
+  margin: 8px 0 14px;
+  font-size: 0.9rem;
+  text-align: left;
+}
+
+.prediction-day {
+  margin: 16px 0;
+  padding: 12px 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fff;
+}
+.prediction-day-head {
+  margin-bottom: 10px;
+  font-size: 0.95rem;
+  text-transform: capitalize;
+}
+
+.prediction-timeline { background: #f1f1ee; }
+/* Предполагаемый сон — пунктирная штриховка, чтобы отличать от фактического */
+.tl-predict-sleep {
+  background: repeating-linear-gradient(
+    45deg,
+    rgba(107, 127, 215, 0.55),
+    rgba(107, 127, 215, 0.55) 6px,
+    rgba(107, 127, 215, 0.28) 6px,
+    rgba(107, 127, 215, 0.28) 12px
+  );
+  opacity: 1;
+  border-radius: 3px;
+}
+.tl-predict-feed { background: #e0a458; opacity: 0.9; }
+.tl-poop {
+  position: absolute;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: #a97b52;
+}
+
+.prediction-events {
+  list-style: none;
+  margin: 10px 0 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+.prediction-tips {
+  margin: 10px 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
+  color: var(--muted);
+  text-align: left;
+}
+.prediction-disclaimer {
+  margin-top: 16px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  text-align: center;
+}

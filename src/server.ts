@@ -28,6 +28,16 @@ import {
 import indexHtml from "../public/index.html" with { type: "file" };
 import styleCss from "../public/style.css" with { type: "file" };
 import appJs from "../public/app.js" with { type: "file" };
+import {
+  AiError,
+  generatePrediction,
+  getLastPrediction,
+  isStale,
+  predictionEnabled,
+  predictionModel,
+  requestTimeoutMs,
+  timezone,
+} from "./ai";
 
 const PORT = Number(process.env.PORT ?? 3000);
 
@@ -60,6 +70,8 @@ const broadcast = (msg: object) => {
 const server = Bun.serve({
   port: PORT,
   hostname: process.env.HOST ?? "0.0.0.0",
+  // Генерация прогноза может занимать десятки секунд — не обрываем запрос
+  idleTimeout: Math.min(255, Math.max(30, Math.round(requestTimeoutMs / 1000) + 10)),
   // ---------- WebSocket: уведомления клиентов об изменениях ----------
   websocket: {
     open(ws) {
@@ -85,6 +97,35 @@ const server = Bun.serve({
 
       if (pathname === "/api/active" && req.method === "GET") {
         return json(getActive() ?? null);
+      }
+
+      // ---------- Предсказание (доступно только при заданных ключе и модели) ----------
+      if (pathname === "/api/prediction/status" && req.method === "GET") {
+        return json({
+          enabled: predictionEnabled,
+          model: predictionEnabled ? predictionModel : null,
+          timezone,
+        });
+      }
+
+      if (pathname === "/api/prediction" && req.method === "GET") {
+        if (!predictionEnabled)
+          return json({ error: "Предсказание недоступно: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 404);
+        const prediction = getLastPrediction();
+        return json({ prediction, stale: isStale(prediction) });
+      }
+
+      if (pathname === "/api/prediction" && req.method === "POST") {
+        if (!predictionEnabled)
+          return json({ error: "Предсказание недоступно: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 403);
+        try {
+          const prediction = await generatePrediction();
+          return json({ prediction });
+        } catch (e) {
+          if (e instanceof AiError) return json({ error: e.message }, e.status);
+          console.error("[prediction]", e);
+          return json({ error: "Не удалось сгенерировать прогноз" }, 500);
+        }
       }
 
       if (pathname === "/api/entries" && req.method === "GET") {

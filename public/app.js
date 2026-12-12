@@ -241,7 +241,7 @@ const HTML_ESCAPES = {
 const escapeHtml = (s) => s.replace(/[\u0026<>"']/g, (c) => HTML_ESCAPES[c]);
 
 // ---------- вкладки ----------
-const TABS = ["home", "sleep", "feeding", "week", "toilet"];
+const TABS = ["home", "sleep", "feeding", "week", "toilet", "prediction"];
 
 const showTab = (name) => {
   if (!TABS.includes(name)) name = "home";
@@ -254,6 +254,7 @@ const showTab = (name) => {
   for (const tab of TABS) {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
   }
+  if (name === "prediction") loadPrediction();
   closeMoreMenu();
 };
 
@@ -1012,6 +1013,233 @@ $("home-import-file").addEventListener("change", async (ev) => {
   ev.target.value = "";
 });
 
+// ---------- предсказание ----------
+// Экран доступен, только если сервер сообщил, что заданы OPENAI_API_KEY и OPENAI_MODEL.
+const predictionState = { enabled: false, timezone: "", payload: null, stale: false };
+
+const predictionTime = (iso) =>
+  new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+
+const setPredictionNote = (text, kind = "") => {
+  const el = $("prediction-status");
+  el.className = "prediction-status" + (kind ? ` ${kind}` : "");
+  el.textContent = text;
+  el.classList.toggle("hidden", !text);
+};
+
+const renderPredictionMeta = () => {
+  const meta = $("prediction-meta");
+  const p = predictionState.payload;
+  if (!p) {
+    meta.textContent = "";
+    return;
+  }
+  const created = new Date(p.created_at);
+  const createdStr = created.toLocaleString("ru-RU", {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const tz = predictionState.timezone || p.timezone || "";
+  meta.textContent = `${p.model} · ${createdStr}${tz ? ` · время местное (${tz})` : ""}`;
+};
+
+// Подписи часов 0..24 в шахматном порядке, как в «Обзоре дня»
+const predictionClockLabels = () => {
+  const hourLabel = (h) => {
+    const left = (h / 24) * 100;
+    const shift = h === 0 ? "translateX(0)" : h === 24 ? "translateX(-100%)" : "translateX(-50%)";
+    return `<span style="left:${left}%;transform:${shift}">${h}</span>`;
+  };
+  const below = [];
+  const above = [];
+  if (window.innerWidth < 480) {
+    for (let h = 0; h <= 24; h += 4) below.push(hourLabel(h));
+    for (let h = 2; h <= 22; h += 4) above.push(hourLabel(h));
+  } else {
+    for (let h = 0; h <= 24; h++) (h % 2 === 0 ? below : above).push(hourLabel(h));
+  }
+  return { top: above.join(""), bottom: below.join("") };
+};
+
+const renderPredictionDay = (day) => {
+  const card = document.createElement("div");
+  card.className = "prediction-day";
+
+  const d = new Date(`${day.date}T00:00:00`);
+  const head = document.createElement("div");
+  head.className = "prediction-day-head";
+  head.innerHTML = `<b>${escapeHtml(dayName(d))}</b>`;
+  card.appendChild(head);
+
+  const wrap = document.createElement("div");
+  wrap.className = "timeline-wrap";
+  const top = document.createElement("div");
+  top.className = "timeline-hours timeline-hours-top";
+  const timeline = document.createElement("div");
+  timeline.className = "timeline prediction-timeline";
+  const bottom = document.createElement("div");
+  bottom.className = "timeline-hours";
+  const labels = predictionClockLabels();
+  top.innerHTML = labels.top;
+  bottom.innerHTML = labels.bottom;
+  wrap.append(top, timeline, bottom);
+  card.appendChild(wrap);
+
+  // Позиции считаем в границах календарных суток
+  const dayStart = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayEnd = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime();
+  const dayMs = dayEnd - dayStart;
+  const pct = (t) => ((t - dayStart) / dayMs) * 100;
+
+  for (const ev of day.events) {
+    const s = new Date(ev.start).getTime();
+    const e = ev.end ? new Date(ev.end).getTime() : s;
+    if (ev.type === "sleep") {
+      const segStart = Math.max(s, dayStart);
+      const segEnd = Math.min(e, dayEnd);
+      if (segStart >= segEnd) continue;
+      const div = document.createElement("div");
+      div.className = "tl-sleep tl-predict-sleep";
+      div.style.left = `${pct(segStart)}%`;
+      div.style.width = `${((segEnd - segStart) / dayMs) * 100}%`;
+      div.title = `Сон: ${predictionTime(ev.start)} – ${predictionTime(ev.end)}`;
+      timeline.appendChild(div);
+    } else if (ev.type === "feeding") {
+      if (s < dayStart || s >= dayEnd) continue;
+      const div = document.createElement("div");
+      div.className = "tl-feed tl-predict-feed";
+      div.style.left = `${pct(s)}%`;
+      div.title = `Кормление: ${predictionTime(ev.start)}${
+        ev.amount_ml != null ? ` — ${ev.amount_ml} мл` : ""
+      }`;
+      timeline.appendChild(div);
+    } else {
+      if (s < dayStart || s >= dayEnd) continue;
+      const div = document.createElement("div");
+      div.className = "tl-poop";
+      div.style.left = `${pct(s)}%`;
+      div.title = `Туалет: ${predictionTime(ev.start)}${ev.note ? ` — ${ev.note}` : ""}`;
+      timeline.appendChild(div);
+    }
+  }
+
+  if (day.events.length) {
+    const list = document.createElement("ul");
+    list.className = "prediction-events";
+    for (const ev of day.events) {
+      const li = document.createElement("li");
+      if (ev.type === "sleep") {
+        const dur = ev.end ? fmtDuration(new Date(ev.end) - new Date(ev.start)) : "";
+        li.textContent = `😴 Сон ${predictionTime(ev.start)} – ${predictionTime(ev.end)}${
+          dur ? ` · ${dur}` : ""
+        }${ev.note ? ` · ${ev.note}` : ""}`;
+      } else if (ev.type === "feeding") {
+        li.textContent = `🍼 Кормление ${predictionTime(ev.start)}${
+          ev.amount_ml != null ? ` · ${ev.amount_ml} мл` : ""
+        }${ev.note ? ` · ${ev.note}` : ""}`;
+      } else {
+        li.textContent = `💩 Туалет ${predictionTime(ev.start)}${ev.note ? ` · ${ev.note}` : ""}`;
+      }
+      list.appendChild(li);
+    }
+    card.appendChild(list);
+  }
+
+  if (day.tips?.length) {
+    const tips = document.createElement("ul");
+    tips.className = "prediction-tips";
+    for (const tip of day.tips) {
+      const li = document.createElement("li");
+      li.textContent = tip;
+      tips.appendChild(li);
+    }
+    card.appendChild(tips);
+  }
+
+  return card;
+};
+
+const renderPrediction = () => {
+  const payload = predictionState.payload;
+  const body = $("prediction-body");
+  body.innerHTML = "";
+  renderPredictionMeta();
+
+  if (!payload) {
+    $("prediction-empty").classList.remove("hidden");
+    body.classList.add("hidden");
+    $("prediction-refresh").classList.add("hidden");
+    setPredictionNote("");
+    return;
+  }
+
+  $("prediction-empty").classList.add("hidden");
+  body.classList.remove("hidden");
+  $("prediction-refresh").classList.remove("hidden");
+
+  if (payload.summary) {
+    const p = document.createElement("p");
+    p.className = "prediction-summary";
+    p.textContent = payload.summary;
+    body.appendChild(p);
+  }
+  for (const day of payload.days) body.appendChild(renderPredictionDay(day));
+
+  setPredictionNote(
+    predictionState.stale ? "Данные изменились — обновите прогноз, чтобы учесть новые записи." : ""
+  );
+};
+
+async function loadPrediction() {
+  if (!predictionState.enabled) return;
+  try {
+    const data = await api("/api/prediction");
+    predictionState.payload = data.prediction;
+    predictionState.stale = !!data.stale;
+    if (data.prediction?.timezone) predictionState.timezone = data.prediction.timezone;
+    renderPrediction();
+  } catch (e) {
+    setPredictionNote(e.message, "error");
+  }
+}
+
+const loadPredictionStatus = async () => {
+  try {
+    const status = await api("/api/prediction/status");
+    predictionState.enabled = !!status.enabled;
+    predictionState.timezone = status.timezone || "";
+    $("prediction-menu-item").classList.toggle("hidden", !predictionState.enabled);
+  } catch {
+    $("prediction-menu-item").classList.add("hidden");
+  }
+};
+
+const generatePrediction = async () => {
+  if (!predictionState.enabled) return;
+  const btn = $("prediction-generate");
+  const refreshBtn = $("prediction-refresh");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  refreshBtn.disabled = true;
+  setPredictionNote("⏳ Генерирую прогноз — это может занять до минуты…");
+  try {
+    const data = await api("/api/prediction", { method: "POST" });
+    predictionState.payload = data.prediction;
+    predictionState.stale = false;
+    renderPrediction();
+  } catch (e) {
+    setPredictionNote(e.message, "error");
+  } finally {
+    btn.disabled = false;
+    refreshBtn.disabled = false;
+  }
+};
+
+$("prediction-generate").addEventListener("click", generatePrediction);
+$("prediction-refresh").addEventListener("click", generatePrediction);
+
 // ---------- boot ----------
 const refresh = async () => {
   [entries, active, feedings, poops] = await Promise.all([
@@ -1030,9 +1258,12 @@ const refresh = async () => {
   renderDay();
   renderWeek();
   refreshOpenFormTimes();
+  // Если вкладка прогноза открыта — обновляем только статус «устарело» (без вызова ИИ)
+  if (predictionState.payload && !$("tab-prediction").classList.contains("hidden")) loadPrediction();
 };
 
 refresh();
+loadPredictionStatus();
 
 // ---------- WebSocket: сервер сообщает об изменениях ----------
 const connectWs = () => {
