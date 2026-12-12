@@ -1,19 +1,48 @@
 // ---------- helpers ----------
 const $ = (id) => document.getElementById(id);
 
+// Токен сессии хранится в sessionStorage:
+// через фильтрующие прокси/шлюзы cookie часто режется, а заголовок Authorization проходит.
+const TOKEN_KEY = "mybaby:token";
+const getToken = () => {
+  try {
+    return sessionStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+};
+const setToken = (token) => {
+  try {
+    if (token) sessionStorage.setItem(TOKEN_KEY, token);
+    else sessionStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* приватный режим — работаем на cookie */
+  }
+};
+
 const api = async (path, opts = {}) => {
   const { authOptional = false, ...fetchOpts } = opts;
-  const res = await fetch(path, {
-    headers: { "content-type": "application/json" },
-    ...fetchOpts,
-  });
+  const headers = { "content-type": "application/json", ...(fetchOpts.headers ?? {}) };
+  const token = getToken();
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(path, { ...fetchOpts, headers });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    // Токен истёк или удалён: перезагружаемся, boot покажет экран входа.
-    // Для самого логина проверка отключена (authOptional).
+
     if (res.status === 401 && authEnabled && !authOptional) {
-      location.reload();
+      setToken(null);
+      if (typeof handleSessionExpired === "function") {
+        // Сессия истекла или сервер перезапустился: показываем форму входа
+        // без перезагрузки страницы (иначе 401 → reload → 401 может петлёй).
+        handleSessionExpired(data.error || "Сессия истекла, войдите снова");
+      } else {
+        location.reload();
+      }
+    } else if (res.status === 403) {
+      // Доступ запрещён: чаще всего нет сессии или нет прав у пользователя
+      console.warn(`[api] 403 на ${path}: ${data.error || "доступ запрещён"}`);
     }
+
     // status нужен для тихой обработки конфликтов (409) между клиентами
     throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   }
@@ -293,8 +322,19 @@ const escapeHtml = (s) => s.replace(/[\u0026<>"']/g, (c) => HTML_ESCAPES[c]);
 
 // ---------- вкладки ----------
 const TABS = ["home", "sleep", "feeding", "week", "toilet", "prediction"];
+const TAB_STORAGE_KEY = "mybaby:tab";
 
-const showTab = (name) => {
+const readSavedTab = () => {
+  try {
+    const saved = localStorage.getItem(TAB_STORAGE_KEY);
+    if (saved && TABS.includes(saved)) return saved;
+  } catch {
+    /* localStorage может быть недоступен */
+  }
+  return null;
+};
+
+const showTab = (name, persist = true) => {
   if (!TABS.includes(name)) name = "home";
   document.querySelectorAll(".tab-btn[data-tab]").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === name)
@@ -304,6 +344,13 @@ const showTab = (name) => {
   );
   for (const tab of TABS) {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(TAB_STORAGE_KEY, name);
+    } catch {
+      /* не критично */
+    }
   }
   if (name === "prediction") loadPrediction();
   closeMoreMenu();
@@ -341,8 +388,8 @@ document.querySelectorAll(".more-item").forEach((b) =>
   b.addEventListener("click", () => showTab(b.dataset.tab))
 );
 
-// при открытии страницы всегда показываем Главную
-showTab("home");
+// Вкладку восстанавливаем после старта приложения (в startApp),
+// чтобы не делать запросы до проверки авторизации
 
 // ---------- add form ----------
 $("add-btn").addEventListener("click", () => {
@@ -1094,6 +1141,7 @@ const predictionState = {
   stale: false,
   generating: false,
   error: null,
+  autoRefresh: true,
 };
 let predictionProfileLoaded = false;
 let predictionPoll = null;
@@ -1110,9 +1158,12 @@ const loadPredictionProfile = async () => {
     const birth = $("prediction-birth");
     const sex = $("prediction-sex");
     const notes = $("prediction-notes");
+    const auto = $("prediction-auto");
     if (birth.dataset.dirty !== "1") birth.value = profile.birth_date || "";
     if (sex.dataset.dirty !== "1") sex.value = profile.sex || "";
     if (notes.dataset.dirty !== "1") notes.value = profile.notes || "";
+    if (auto.dataset.dirty !== "1") auto.checked = profile.auto_refresh !== false;
+    predictionState.autoRefresh = profile.auto_refresh !== false;
     predictionProfileLoaded = true;
   } catch {
     /* профиль не критичен для работы экрана */
@@ -1123,22 +1174,28 @@ const savePredictionProfile = async () => {
   const birth = $("prediction-birth").value || null;
   const sex = $("prediction-sex").value || null;
   const notes = $("prediction-notes").value.trim();
+  const auto = $("prediction-auto").checked;
   try {
     await api("/api/profile", {
       method: "PATCH",
-      body: JSON.stringify({ birth_date: birth, sex, notes }),
+      body: JSON.stringify({ birth_date: birth, sex, notes, auto_refresh: auto }),
     });
-    for (const id of ["prediction-birth", "prediction-sex", "prediction-notes"]) {
+    for (const id of ["prediction-birth", "prediction-sex", "prediction-notes", "prediction-auto"]) {
       delete $(id).dataset.dirty;
     }
+    predictionState.autoRefresh = auto;
     await loadPrediction();
-    setPredictionNote("Профиль сохранён — план станет точнее после обновления.");
+    setPredictionNote(
+      auto
+        ? "Профиль сохранён — план обновится автоматически при новых записях."
+        : "Профиль сохранён."
+    );
   } catch (e) {
     setPredictionNote(e.message, "error");
   }
 };
 
-for (const id of ["prediction-birth", "prediction-sex", "prediction-notes"]) {
+for (const id of ["prediction-birth", "prediction-sex", "prediction-notes", "prediction-auto"]) {
   $(id).addEventListener("input", (e) => {
     e.target.dataset.dirty = "1";
   });
@@ -1292,6 +1349,11 @@ const renderPredictionDay = (day) => {
 const renderPrediction = () => {
   const payload = predictionState.payload;
   const body = $("prediction-body");
+  const refreshBtn = $("prediction-refresh");
+  const generateBtn = $("prediction-generate");
+  // Пока идёт генерация, кнопки недоступны
+  refreshBtn.disabled = predictionState.generating;
+  generateBtn.disabled = predictionState.generating;
   // Сохраняем раскрытое состояние блока игр между перерисовками при опросе
   const playOpen = $("prediction-play-details")?.open ?? false;
   body.innerHTML = "";
@@ -1344,10 +1406,13 @@ const renderPrediction = () => {
 
   if (predictionState.generating) setPredictionNote(PREDICTION_PENDING);
   else if (predictionState.error) setPredictionNote(predictionState.error.message, "error");
-  else
+  else if (predictionState.stale)
     setPredictionNote(
-      predictionState.stale ? "Данные изменились — обновите план, чтобы учесть новые записи." : ""
+      predictionState.autoRefresh
+        ? "Данные изменились — план обновится автоматически."
+        : "Данные изменились — обновите план, чтобы учесть новые записи."
     );
+  else setPredictionNote("");
 };
 
 const stopPredictionPolling = () => {
@@ -1369,7 +1434,7 @@ const networkErrorText = (e) =>
 
 async function loadPrediction(fromPoll = false) {
   if (!predictionState.enabled) return;
-  loadPredictionProfile();
+  await loadPredictionProfile();
   try {
     const data = await api("/api/prediction");
     predictionState.payload = data.prediction;
@@ -1394,8 +1459,14 @@ const loadPredictionStatus = async () => {
     predictionState.enabled = !!status.enabled;
     predictionState.timezone = status.timezone || "";
     $("prediction-menu-item").classList.toggle("hidden", !predictionState.enabled);
+    if (!predictionState.enabled) {
+      if (!$("tab-prediction").classList.contains("hidden")) showTab("home");
+    } else if (!$("tab-prediction").classList.contains("hidden")) {
+      loadPrediction();
+    }
   } catch {
     $("prediction-menu-item").classList.add("hidden");
+    if (!$("tab-prediction").classList.contains("hidden")) showTab("home");
   }
 };
 
@@ -1433,8 +1504,8 @@ const generatePrediction = async () => {
     predictionState.error = { message: networkErrorText(e) };
     renderPrediction();
   } finally {
-    btn.disabled = false;
-    refreshBtn.disabled = false;
+    btn.disabled = predictionState.generating;
+    refreshBtn.disabled = predictionState.generating;
   }
 };
 
@@ -1483,6 +1554,14 @@ const showLogin = (message = "") => {
   setTimeout(() => $("login-name").focus(), 0);
 };
 
+// Вызывается api() при 401: сессия истекла или сервер перезапустился.
+// Показываем форму входа без перезагрузки страницы.
+const handleSessionExpired = (message) => {
+  for (const tab of TABS) $(`tab-${tab}`)?.classList.add("hidden");
+  closeMoreMenu();
+  showLogin(message);
+};
+
 const hideLogin = () => $("login-screen").classList.add("hidden");
 
 const updateAuthUI = () => {
@@ -1507,7 +1586,7 @@ $("login-form").addEventListener("submit", async (ev) => {
   error.classList.add("hidden");
   btn.disabled = true;
   try {
-    await api("/api/auth/login", {
+    const data = await api("/api/auth/login", {
       method: "POST",
       authOptional: true,
       body: JSON.stringify({
@@ -1515,6 +1594,7 @@ $("login-form").addEventListener("submit", async (ev) => {
         password: $("login-password").value,
       }),
     });
+    if (data?.token) setToken(data.token);
     location.reload();
   } catch (e) {
     error.textContent = e.message;
@@ -1532,16 +1612,27 @@ $("auth-logout").addEventListener("click", async () => {
   } catch {
     /* всё равно перезагружаемся */
   }
+  setToken(null);
   closeWs();
   location.reload();
 });
 
 // ---------- WebSocket: сервер сообщает об изменениях ----------
 let ws = null;
-const connectWs = () => {
+const connectWs = async (purpose) => {
   if ((authEnabled && !currentUser) || ws) return;
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const socket = new WebSocket(`${proto}//${location.host}/ws`);
+  let ticket = "";
+  if (authEnabled) {
+    try {
+      const data = await api("/api/auth/ws-ticket", { method: "POST", authOptional: true });
+      ticket = data?.ticket ? `?ticket=${encodeURIComponent(data.ticket)}` : "";
+    } catch {
+      /* без билета сервер отклонит соединение — попробуем позже */
+    }
+  }
+  if (ws) return;
+  const socket = new WebSocket(`${proto}//${location.host}/ws${ticket}`);
   ws = socket;
   socket.onmessage = (ev) => {
     try {
@@ -1553,7 +1644,7 @@ const connectWs = () => {
   socket.onclose = () => {
     if (ws !== socket) return;
     ws = null;
-    setTimeout(connectWs, 3000); // авто-переподключение
+    setTimeout(() => connectWs(), 3000); // авто-переподключение
   };
   socket.onerror = () => socket.close();
 };
@@ -1564,6 +1655,10 @@ const startApp = async () => {
   try {
     await refresh();
     await loadPredictionStatus();
+    const saved = readSavedTab();
+    let tab = saved ?? "home";
+    if (tab === "prediction" && !predictionState.enabled) tab = "home";
+    showTab(tab, false);
     connectWs();
   } catch (e) {
     // 401 уже обработан в api() перезагрузкой; остальное просто логируем

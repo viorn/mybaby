@@ -14,11 +14,16 @@ export type UsersConfig = {
   users: UserConfig[];
 };
 
-// Без переменных окружения: файл ищется в рабочей директории, затем в /etc (для deb)
-const USERS_FILE_CANDIDATES = [
+// Без переменных окружения: файл ищется в рабочей директории, затем в /etc (для deb).
+// Меняется только в тестах, чтобы не трогать реальный /etc/mybaby.
+export let USERS_FILE_CANDIDATES = [
   join(process.cwd(), "users.json"),
   "/etc/mybaby/users.json",
 ];
+
+export const setUsersFileCandidates = (candidates: string[]) => {
+  USERS_FILE_CANDIDATES = candidates;
+};
 
 const fail = (message: string): never => {
   throw new Error(`users.json: ${message}`);
@@ -78,19 +83,59 @@ export const loadUsers = (): UsersConfig => {
 
 // Секрет JWT создаётся один раз и переживает перезапуск сервера.
 // Отдельной настройки нет: файл лежит рядом с базой.
+export let JWT_SECRET_CANDIDATES = [join(process.cwd(), ".mybaby-jwt-secret")];
+
+// Для тестов
+export const setJwtSecretCandidates = (paths: string[]) => {
+  JWT_SECRET_CANDIDATES = paths;
+};
+
 export const loadJwtSecret = (): string => {
-  const secretPath = join(process.cwd(), ".mybaby-jwt-secret");
-  if (existsSync(secretPath)) {
-    const secret = readFileSync(secretPath, "utf8").trim();
-    if (secret) return secret;
+  const [secretPath, ...fallbacks] = JWT_SECRET_CANDIDATES;
+
+  // 1. Уже существующий секрет — пробуем по порядку
+  for (const candidate of [secretPath, ...fallbacks]) {
+    try {
+      if (!existsSync(candidate)) continue;
+      const secret = readFileSync(candidate, "utf8").trim();
+      if (secret) return secret;
+    } catch {
+      /* файл недоступен — пробуем следующий */
+    }
   }
 
   const secret = randomBytes(32).toString("hex");
-  writeFileSync(secretPath, `${secret}\n`, { mode: 0o600 });
+
   try {
-    chmodSync(secretPath, 0o600);
-  } catch {
-    /* права уже заданы при создании */
+    writeFileSync(secretPath, `${secret}\n`, { mode: 0o600 });
+    try {
+      chmodSync(secretPath, 0o600);
+    } catch {
+      /* права уже заданы при создании */
+    }
+    return secret;
+  } catch (e) {
+    // Нет прав записи в рабочую директорию: не падаем (иначе сервис не
+    // запустится и вход «отвалится»), а пробуем запасные пути.
+    console.warn(
+      `[auth] не удалось сохранить секрет JWT в ${secretPath}: ${(e as Error).message} — пробую запасные пути`
+    );
   }
+
+  for (const candidate of fallbacks) {
+    try {
+      writeFileSync(candidate, `${secret}\n`, { mode: 0o600 });
+      try {
+        chmodSync(candidate, 0o600);
+      } catch {
+        /* не критично */
+      }
+      return secret;
+    } catch {
+      /* пробуем следующий */
+    }
+  }
+
+  console.warn("[auth] секрет JWT не сохранён на диск: сессии сбросятся при перезапуске");
   return secret;
 };

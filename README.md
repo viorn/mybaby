@@ -216,8 +216,23 @@ OPENAI_TIMEOUT_MS=180000 \
 ./mybaby
 ```
 
-## Пакет для Debian (проверено на Debian 13)
+## Разработка
 
+Тесты (встроенный `bun:test`, без новых зависимостей):
+
+```bash
+bun test            # всё
+bun test test/db.test.ts
+```
+
+- `test/ai-core.test.ts` — время, возраст, сбор контекста, хэш, промпт, разбор ответа модели;
+- `test/ai-normalize.test.ts` — валидация ответа модели (смещения, лимиты, дефолты);
+- `test/db.test.ts` — база, профиль и миграции;
+- `test/auth.test.ts` — JWT, cookie, пароль, лимит попыток входа;
+- `test/config.test.ts` — users.json и секрет JWT;
+- `test/api.test.ts` — HTTP-API end-to-end с моком OpenAI-совместимого провайдера (файлы тестов используют временные каталоги).
+
+## Пакет для Debian (проверено на Debian 13)
 Сборка `.deb` — скрипт упаковывает бинарь, systemd-юнит и скрипты установки:
 
 ```bash

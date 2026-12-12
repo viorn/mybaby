@@ -1,11 +1,12 @@
 {
   "name": "mybaby-sleep",
-  "version": "2.4.1",
+  "version": "2.5.0",
   "type": "module",
   "scripts": {
     "dev": "bun run src/server.ts",
     "build": "bun build --compile src/server.ts --outfile mybaby",
-    "build:deb": "bash scripts/build-deb.sh"
+    "build:deb": "bash scripts/build-deb.sh",
+    "test": "bun test"
   },
   "devDependencies": {
     "@types/bun": "^1.4.2"

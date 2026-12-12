@@ -20,6 +20,7 @@ import {
   getLastPrediction,
   getPredictionJob,
   isStale,
+  markPredictionDataChanged,
   predictionEnabled,
   predictionModel,
   requestTimeoutMs,
@@ -45,8 +46,11 @@ let usersConfig: UsersConfig;
 try {
   usersConfig = loadUsers();
 } catch (e) {
+  // Битый/недоступный users.json не должен «выкидывать» всех из системы:
+  // завершаться сочим кодом (≠1) — systemd не перезапускает сервис бесконечно.
   console.error(`[auth] ${(e as Error).message}`);
-  process.exit(1);
+  console.error("[auth] вход отключён до исправления users.json");
+  usersConfig = { enabled: false, file: null, users: [] };
 }
 
 const authEnabled = usersConfig.enabled;
@@ -58,8 +62,7 @@ if (authEnabled) {
     console.error(`[auth] не удалось создать секрет JWT: ${(e as Error).message}`);
     process.exit(1);
   }
-}
-const usersByLogin = new Map<string, UserConfig>();
+}const usersByLogin = new Map<string, UserConfig>();
 const storesByLogin = new Map<string, Store>();
 let defaultStore: Store | null = null;
 
@@ -85,6 +88,31 @@ const sessionLogin = (req: Request): string | null => {
   const login = verifyToken(token, jwtSecret);
   return login && storesByLogin.has(login) ? login : null;
 };
+
+// Браузеры не умеют ставить заголовки в WebSocket. Поэтому при входе
+// клиенту отдаётся короткоживущий одноразовый билет, который он добавляет
+// в URL: ws://host/ws?ticket=... Билет живёт 2 минуты и используется один раз.
+const WS_TICKETS = new Map<string, { login: string; expires: number }>();
+const WS_TICKET_TTL_MS = 2 * 60 * 1000;
+
+const issueWsTicket = (login: string): string => {
+  const now = Date.now();
+  for (const [key, value] of WS_TICKETS) if (value.expires <= now) WS_TICKETS.delete(key);
+  const ticket = crypto.randomUUID();
+  WS_TICKETS.set(ticket, { login, expires: now + WS_TICKET_TTL_MS });
+  return ticket;
+};
+
+const consumeWsTicket = (ticket: string | null): string | null => {
+  if (!ticket) return null;
+  const entry = WS_TICKETS.get(ticket);
+  WS_TICKETS.delete(ticket);
+  if (!entry || entry.expires <= Date.now()) return null;
+  return storesByLogin.has(entry.login) ? entry.login : null;
+};
+
+const wsLogin = (req: Request, url: URL): string | null =>
+  sessionLogin(req) ?? consumeWsTicket(url.searchParams.get("ticket"));
 
 // Статика: работает и из исходников, и из скомпилированного бинаря
 // (в рантайме это пути к файлам, при компиляции — встроенные ресурсы)
@@ -189,6 +217,12 @@ const broadcast = (login: string | null, msg: object) => {
   }
 };
 
+// Изменение данных: уведомляем клиентов и планируем автообновление плана
+const notifyChange = (login: string | null, store: Store) => {
+  broadcast(login, { type: "changed" });
+  markPredictionDataChanged(store);
+};
+
 const server = Bun.serve<{ login: string | null }>({
   port: PORT,
   hostname: process.env.HOST ?? "0.0.0.0",
@@ -210,7 +244,7 @@ const server = Bun.serve<{ login: string | null }>({
     const secure = isSecureRequest(req, url);
 
     if (pathname === "/ws") {
-      const login = sessionLogin(req);
+      const login = wsLogin(req, url);
       if (authEnabled && !login) return new Response("Unauthorized", { status: 401 });
       if (server.upgrade(req, { data: { login } })) return;
       return new Response("Upgrade failed", { status: 400 });
@@ -243,13 +277,23 @@ const server = Bun.serve<{ login: string | null }>({
 
         clearLoginFailures(key);
         const token = signToken(user.login, jwtSecret);
-        return json({ ok: true, login: user.login }, 200, {
+        // Токен передаётся в теле; клиент хранит его и шлёт в Authorization: Bearer.
+        // Cookie оставляем для обратной совместимости и обычного доступа по IP.
+        return json({ ok: true, login: user.login, token }, 200, {
           "set-cookie": authCookie(token, secure),
         });
       }
 
       if (pathname === "/api/auth/logout" && req.method === "POST") {
         return json({ ok: true }, 200, { "set-cookie": clearAuthCookie(secure) });
+      }
+
+      // Одноразовый билет для WebSocket (браузер не умеет заголовки в WS)
+      if (pathname === "/api/auth/ws-ticket" && req.method === "POST") {
+        const login = sessionLogin(req);
+        if (authEnabled && !login) return json({ error: "Требуется вход" }, 401);
+        if (!authEnabled) return json({ ok: true, ticket: null });
+        return json({ ok: true, ticket: issueWsTicket(login!) });
       }
 
       // ---------- Дальше всё требует входа (если он включён) ----------
@@ -269,7 +313,10 @@ const server = Bun.serve<{ login: string | null }>({
       }
 
       if (pathname === "/api/profile" && req.method === "PATCH") {
-        const rawBirth = body.birth_date;
+        const current = store.getProfile();
+
+        const rawBirth =
+          body.birth_date === undefined ? current.birth_date : body.birth_date;
         const birth =
           rawBirth === null || rawBirth === undefined || rawBirth === ""
             ? null
@@ -291,15 +338,29 @@ const server = Bun.serve<{ login: string | null }>({
             return json({ error: "Некорректная дата рождения" }, 400);
         }
 
-        const rawSex = body.sex;
+        const rawSex = body.sex === undefined ? current.sex : body.sex;
         const sex =
           rawSex === null || rawSex === undefined || rawSex === "" ? null : String(rawSex);
         if (sex !== null && sex !== "boy" && sex !== "girl")
           return json({ error: "Пол должен быть boy или girl" }, 400);
 
-        const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 500) : "";
-        const profile = store.setProfile(birth, sex as "boy" | "girl" | null, notes);
-        broadcast(login, { type: "changed" });
+        const notes =
+          body.notes === undefined
+            ? current.notes
+            : typeof body.notes === "string"
+              ? body.notes.trim().slice(0, 500)
+              : "";
+
+        const autoRefresh =
+          body.auto_refresh === undefined ? current.auto_refresh : Boolean(body.auto_refresh);
+
+        const profile = store.setProfile(
+          birth,
+          sex as "boy" | "girl" | null,
+          notes,
+          autoRefresh
+        );
+        notifyChange(login, store);
         return json(profile);
       }
 
@@ -347,7 +408,7 @@ const server = Bun.serve<{ login: string | null }>({
         // Ручное добавление записи: { started_at, ended_at?, note? }
         if (!body.started_at) return json({ error: "started_at is required" }, 400);
         const created = store.createEntry(body.started_at, body.ended_at ?? null, body.note ?? "");
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(created, 201);
       }
 
@@ -427,7 +488,7 @@ const server = Bun.serve<{ login: string | null }>({
           store.createPoop(String(it.at), String(it.note ?? ""));
           importedPoops++;
         }
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json({ ok: true, importedEntries, importedFeedings, importedPoops });
       }
 
@@ -443,7 +504,7 @@ const server = Bun.serve<{ login: string | null }>({
         if (!body.at) return json({ error: "at is required" }, 400);
         const amount = Math.max(0, Math.round(Number(body.amount_ml) || 0));
         const created = store.createFeeding(body.at, amount);
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(created, 201);
       }
 
@@ -454,14 +515,14 @@ const server = Bun.serve<{ login: string | null }>({
 
         if (req.method === "DELETE") {
           const res = { ok: store.deleteFeeding(fid) };
-          broadcast(login, { type: "changed" });
+          notifyChange(login, store);
           return json(res);
         }
 
         if (!body.at) return json({ error: "at is required" }, 400);
         const amount = Math.max(0, Math.round(Number(body.amount_ml) || 0));
         const updated = store.updateFeeding(fid, body.at, amount);
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(updated);
       }
 
@@ -476,7 +537,7 @@ const server = Bun.serve<{ login: string | null }>({
       if (pathname === "/api/poops" && req.method === "POST") {
         if (!body.at) return json({ error: "at is required" }, 400);
         const created = store.createPoop(body.at, body.note ?? "");
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(created, 201);
       }
 
@@ -487,28 +548,28 @@ const server = Bun.serve<{ login: string | null }>({
 
         if (req.method === "DELETE") {
           const res = { ok: store.deletePoop(pid) };
-          broadcast(login, { type: "changed" });
+          notifyChange(login, store);
           return json(res);
         }
 
         // PATCH: { at, note }
         if (!body.at) return json({ error: "at is required" }, 400);
         const updated = store.updatePoop(pid, body.at, body.note ?? "");
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(updated);
       }
 
       if (pathname === "/api/timer/start" && req.method === "POST") {
         const created = store.startSleep(new Date().toISOString(), body.note ?? "");
         if (!created) return json({ error: "Сон уже активен" }, 409);
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(created, 201);
       }
 
       if (pathname === "/api/timer/stop" && req.method === "POST") {
         const updated = store.stopSleep(new Date().toISOString());
         if (!updated) return json({ error: "Нет активного сна" }, 409);
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(updated);
       }
 
@@ -520,14 +581,14 @@ const server = Bun.serve<{ login: string | null }>({
 
         if (req.method === "DELETE") {
           const res = { ok: store.deleteEntry(id) };
-          broadcast(login, { type: "changed" });
+          notifyChange(login, store);
           return json(res);
         }
 
         // PATCH: { started_at, ended_at|null, note }
         if (!body.started_at) return json({ error: "started_at is required" }, 400);
         const updated = store.updateEntry(id, body.started_at, body.ended_at ?? null, body.note ?? "");
-        broadcast(login, { type: "changed" });
+        notifyChange(login, store);
         return json(updated);
       }
 

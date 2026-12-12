@@ -46,14 +46,18 @@ const initSchema = (db: Database) => {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       birth_date TEXT,
       sex TEXT,
-      notes TEXT NOT NULL DEFAULT ''
+      notes TEXT NOT NULL DEFAULT '',
+      auto_refresh INTEGER NOT NULL DEFAULT 1
     );
   `);
 
-  // Миграция: таблица profile могла быть создана без поля notes
+  // Миграции таблицы profile
   const profileColumns = db.query<{ name: string }, []>("PRAGMA table_info(profile)").all();
   if (!profileColumns.some((col) => col.name === "notes")) {
     db.exec("ALTER TABLE profile ADD COLUMN notes TEXT NOT NULL DEFAULT '';");
+  }
+  if (!profileColumns.some((col) => col.name === "auto_refresh")) {
+    db.exec("ALTER TABLE profile ADD COLUMN auto_refresh INTEGER NOT NULL DEFAULT 1;");
   }
 };
 
@@ -82,6 +86,7 @@ export type Profile = {
   birth_date: string | null; // YYYY-MM-DD, локальная дата рождения
   sex: Sex | null;
   notes: string; // свободные пожелания родителей (например, «хотим увеличить дневной сон»)
+  auto_refresh: boolean; // обновлять план при появлении новых записей
 };
 
 // -------------------- база одного пользователя --------------------
@@ -114,7 +119,12 @@ export type Store = {
   deletePoop(id: number): boolean;
 
   getProfile(): Profile;
-  setProfile(birthDate: string | null, sex: Sex | null, notes: string): Profile;
+  setProfile(
+    birthDate: string | null,
+    sex: Sex | null,
+    notes: string,
+    autoRefresh: boolean
+  ): Profile;
 };
 
 export const openStore = (path: string): Store => {
@@ -245,19 +255,35 @@ export const openStore = (path: string): Store => {
     deletePoop: (id) => db.query("DELETE FROM poops WHERE id = ?").run(id).changes > 0,
 
     // ---------- Профиль малыша ----------
-    getProfile: () =>
-      db
-        .query<Profile, []>("SELECT birth_date, sex, notes FROM profile WHERE id = 1")
-        .get() ?? { birth_date: null, sex: null, notes: "" },
+    getProfile: () => {
+      const row = db
+        .query<
+          { birth_date: string | null; sex: Sex | null; notes: string; auto_refresh: number },
+          []
+        >("SELECT birth_date, sex, notes, auto_refresh FROM profile WHERE id = 1")
+        .get();
+      return row
+        ? { ...row, auto_refresh: Boolean(row.auto_refresh) }
+        : { birth_date: null, sex: null, notes: "", auto_refresh: true };
+    },
 
-    setProfile: (birthDate, sex, notes) =>
-      db
-        .query<Profile, [string | null, string | null, string]>(
-          `INSERT INTO profile (id, birth_date, sex, notes) VALUES (1, ?, ?, ?)
-           ON CONFLICT(id) DO UPDATE SET birth_date = excluded.birth_date, sex = excluded.sex, notes = excluded.notes
-           RETURNING birth_date, sex, notes`
+    setProfile: (birthDate, sex, notes, autoRefresh) => {
+      const row = db
+        .query<
+          { birth_date: string | null; sex: Sex | null; notes: string; auto_refresh: number },
+          [string | null, string | null, string, number]
+        >(
+          `INSERT INTO profile (id, birth_date, sex, notes, auto_refresh) VALUES (1, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             birth_date = excluded.birth_date,
+             sex = excluded.sex,
+             notes = excluded.notes,
+             auto_refresh = excluded.auto_refresh
+           RETURNING birth_date, sex, notes, auto_refresh`
         )
-        .get(birthDate, sex, notes)!,
+        .get(birthDate, sex, notes, autoRefresh ? 1 : 0)!;
+      return { ...row, auto_refresh: Boolean(row.auto_refresh) };
+    },
   };
 };
 

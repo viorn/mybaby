@@ -680,6 +680,14 @@ dialog h3 { margin-bottom: 4px; font-size: 1rem; }
 .prediction-profile-fields textarea { resize: vertical; min-height: 44px; }
 .prediction-profile-fields .prediction-profile-notes { flex-basis: 100%; }
 .prediction-profile-fields .ghost-btn { padding: 9px 6px; }
+.prediction-profile-check {
+  flex-direction: row !important;
+  align-items: center;
+  gap: 8px !important;
+  font-size: 0.8rem !important;
+  flex-basis: 100%;
+}
+.prediction-profile-check input { margin: 0; }
 
 .prediction-status {
   margin: 12px 0;
