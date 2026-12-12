@@ -39,7 +39,7 @@ const HISTORY_DAYS = 14; // сколько дней истории отдаём 
 const FORECAST_DAYS = 2; // на сколько дней вперёд прогноз
 const TTL_MS = 6 * 3600 * 1000; // свежесть кэша
 const MIN_INTERVAL_MS = 60 * 1000; // не чаще одной генерации в минуту
-const PROMPT_VERSION = 3;
+const PROMPT_VERSION = 4;
 
 // ---------- время ----------
 
@@ -88,6 +88,22 @@ const localMidnight = (daysAgo: number) => {
 const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
+// Возраст словами: «2 мес. 5 дн.»; для новорождённых — в днях
+const ageText = (birth: Date): string => {
+  const now = new Date();
+  let months =
+    (now.getFullYear() - birth.getFullYear()) * 12 + (now.getMonth() - birth.getMonth());
+  let days = now.getDate() - birth.getDate();
+  if (days < 0) {
+    months -= 1;
+    days += new Date(now.getFullYear(), now.getMonth(), 0).getDate();
+  }
+  if (months < 1) {
+    return `${Math.max(0, Math.floor((now.getTime() - birth.getTime()) / 86400000))} дн.`;
+  }
+  return `${months} мес. ${days} дн.`;
+};
+
 type DayHistory = { date: string; sleep: string[]; feedings: string[]; poops: string[] };
 
 const collectContext = (store: Store) => {
@@ -97,6 +113,25 @@ const collectContext = (store: Store) => {
   const feedings = store.listFeedingsRange(from, to);
   const poops = store.listPoopsRange(from, to);
   const active = store.getActive();
+
+  const profile = store.getProfile();
+  const birth = profile.birth_date ? new Date(`${profile.birth_date}T00:00:00`) : null;
+  const child =
+    birth && !Number.isNaN(birth.getTime())
+      ? {
+          birth_date: profile.birth_date,
+          age_text: ageText(birth),
+          age_days: Math.max(0, Math.floor((Date.now() - birth.getTime()) / 86400000)),
+          sex: profile.sex,
+          notes: profile.notes || null,
+        }
+      : {
+          birth_date: null,
+          age_text: null,
+          age_days: null,
+          sex: profile.sex,
+          notes: profile.notes || null,
+        };
 
   // Компактная история по дням вместо полных записей: экономит токены
   // и время локальных моделей. Времена — только «стенные» ЧЧ:ММ.
@@ -183,6 +218,7 @@ const collectContext = (store: Store) => {
           elapsed_min: Math.round((Date.now() - new Date(active.started_at).getTime()) / 60000),
         }
       : null,
+    child,
     history,
     stats,
     sleepCount: sleeps.length,
@@ -196,6 +232,7 @@ const dataHash = (ctx: ReturnType<typeof collectContext>) => {
     tz: timezone,
     model: MODEL,
     days: HISTORY_DAYS,
+    child: ctx.child,
     history: ctx.history,
     stats: ctx.stats,
     // Не включаем elapsed_min: длительность активного сна меняется ежесекундно
@@ -216,12 +253,16 @@ const SYSTEM_PROMPT = `Ты — помощник родителей новоро
 - События указывай только внутри запрошенных дат и в хронологическом порядке.
 
 Правила прогноза:
+- Учитывай возраст малыша (child.age_text / age_days) и пол (child.sex). Советы, нормы сна и кормлений должны соответствовать возрасту.
+- Если пол не указан (child.sex = null), используй нейтральные формулировки: «малыш», «ребёнок».
+- Если в child.notes есть пожелания родителей (например, «хотим увеличить дневной сон»), обязательно учитывай их в tips и в плане: советы должны помогать достичь этой цели, но без гарантий и без медицинских обещаний.
 - Опирайся на наблюдаемые интервалы: длительность сна, время от пробуждения до следующего сна, интервалы и объёмы кормлений.
 - Прогноз на текущий день и следующий: строй от «сейчас» (текущее локальное время).
 - Для сна указывай start и end; для кормления — start и amount_ml; для подгузника — start.
 - В tips — 2–4 коротких практичных совета родителям по режиму.
+- В play — 3–5 коротких идей, как играть и общаться с малышом с учётом возраста: тактильный контакт, разговоры и песенки, выкладывание на живот, слежение за игрушкой, простые игры. Без экранов для детей до 2 лет; идеи должны быть безопасными.
 - Это ориентир, а не медицинская рекомендация.
-- Ответ — ТОЛЬКО JSON-объект без markdown и пояснений: {"summary": "...", "days": [{"date": "YYYY-MM-DD", "events": [{"type": "sleep|feeding|poop", "start": "YYYY-MM-DDTHH:MM", "end": "YYYY-MM-DDTHH:MM или null", "amount_ml": "число или null", "note": "строка или null"}], "tips": ["..."]}]}`;
+- Ответ — ТОЛЬКО JSON-объект без markdown и пояснений: {"summary": "...", "play": ["..."], "days": [{"date": "YYYY-MM-DD", "events": [{"type": "sleep|feeding|poop", "start": "YYYY-MM-DDTHH:MM", "end": "YYYY-MM-DDTHH:MM или null", "amount_ml": "число или null", "note": "строка или null"}], "tips": ["..."]}]}`;
 
 const buildUserPrompt = (ctx: ReturnType<typeof collectContext>) => {
   const today = fmtLocal(new Date().toISOString())!.slice(0, 10);
@@ -233,6 +274,7 @@ const buildUserPrompt = (ctx: ReturnType<typeof collectContext>) => {
   return [
     `Часовой пояс семьи: ${timezone} (${fmtOffset()}).`,
     `Текущее локальное время: ${ctx.now}.`,
+    `Ребёнок: ${JSON.stringify(ctx.child)}.`,
     `Даты прогноза: ${dates.join(", ")} (сегодня — ${today}).`,
     `Запрос: прогноз на ${FORECAST_DAYS} дня — дни ${dates.join(" и ")}.`,
     "",
@@ -272,6 +314,7 @@ const RESPONSE_SCHEMA = {
     additionalProperties: false,
     properties: {
       summary: { type: "string" },
+      play: { type: "array", items: { type: "string" } },
       days: {
         type: "array",
         items: {
@@ -286,7 +329,7 @@ const RESPONSE_SCHEMA = {
         },
       },
     },
-    required: ["summary", "days"],
+    required: ["summary", "play", "days"],
   },
 };
 
@@ -304,6 +347,7 @@ export type PredictedDay = { date: string; events: PredictedEvent[]; tips: strin
 
 export type Prediction = {
   summary: string;
+  play: string[];
   days: PredictedDay[];
   created_at: string; // ISO UTC
   model: string;
@@ -385,8 +429,12 @@ const hasOffset = (s: string) => /[zZ]$|[+-]\d{2}:?\d{2}$/.test(s.trim());
 const normalize = (
   raw: any,
   defaultSleepMin: number
-): { summary: string; days: PredictedDay[] } => {
+): { summary: string; play: string[]; days: PredictedDay[] } => {
   const summary = typeof raw?.summary === "string" ? raw.summary.trim() : "";
+  const play = (Array.isArray(raw?.play) ? raw.play : [])
+    .filter((t: any) => typeof t === "string" && t.trim())
+    .map((t: string) => t.trim().slice(0, 300))
+    .slice(0, 6);
   const rawDays = Array.isArray(raw?.days) ? raw.days : [];
   if (rawDays.length === 0) throw new AiError("Модель не вернула ни одного дня");
 
@@ -441,7 +489,7 @@ const normalize = (
   if (days.length === 0) throw new AiError("Модель вернула прогноз в неверном формате");
   if (!days.some((d) => d.events.length > 0))
     throw new AiError("Модель вернула прогноз без событий");
-  return { summary, days };
+  return { summary, play, days };
 };
 
 // ---------- кэш ----------
@@ -471,6 +519,48 @@ export const isStale = (store: Store, p: Prediction | null): boolean => {
 
 const inflight = new Map<string, Promise<Prediction>>();
 
+export type PredictionJobInfo = {
+  running: boolean;
+  error: { message: string; status: number } | null;
+};
+
+type Job = PredictionJobInfo & { startedAt: number | null };
+const jobs = new Map<string, Job>();
+
+export const getPredictionJob = (store: Store): PredictionJobInfo => {
+  const job = jobs.get(store.path);
+  return job ? { running: job.running, error: job.error } : { running: false, error: null };
+};
+
+// Запускает генерацию в фоне, вне контекста HTTP-запроса.
+// Клиент сразу получает 202, а работа продолжается даже после закрытия вкладки.
+export const startPrediction = (store: Store): { started: boolean } => {
+  const existing = jobs.get(store.path);
+  if (existing?.running) return { started: false };
+
+  const state: Job = { running: true, error: null, startedAt: Date.now() };
+  jobs.set(store.path, state);
+
+  // setTimeout — макрозадача: генерация больше не привязана к текущему запросу
+  setTimeout(() => {
+    generatePrediction(store)
+      .then(() => {
+        state.running = false;
+        state.startedAt = null;
+      })
+      .catch((e) => {
+        state.running = false;
+        state.startedAt = null;
+        state.error = {
+          message: e instanceof AiError ? e.message : "Не удалось составить план",
+          status: e instanceof AiError ? e.status : 500,
+        };
+      });
+  }, 0);
+
+  return { started: true };
+};
+
 export const generatePrediction = async (store: Store): Promise<Prediction> => {
   const pending = inflight.get(store.path);
   if (pending) return pending;
@@ -483,7 +573,7 @@ export const generatePrediction = async (store: Store): Promise<Prediction> => {
 };
 
 const doGenerate = async (store: Store): Promise<Prediction> => {
-  if (!predictionEnabled) throw new AiError("Предсказание отключено: не задан ключ или модель", 403);
+  if (!predictionEnabled) throw new AiError("План недоступен: не задан ключ или модель", 403);
   const ctx = collectContext(store);
   if (ctx.sleepCount < 3)
     throw new AiError("Недостаточно данных: нужно хотя бы 3 записи сна", 422);
@@ -501,9 +591,10 @@ const doGenerate = async (store: Store): Promise<Prediction> => {
   if (Date.now() - lastCreated < MIN_INTERVAL_MS) return last!;
 
   const raw = await callModel(ctx);
-  const { summary, days } = normalize(raw, ctx.stats.naps.avg_min || 40);
+  const { summary, play, days } = normalize(raw, ctx.stats.naps.avg_min || 40);
   const payload: Prediction = {
     summary,
+    play,
     days,
     created_at: new Date().toISOString(),
     model: MODEL,
@@ -515,7 +606,7 @@ const doGenerate = async (store: Store): Promise<Prediction> => {
     .run(
       payload.created_at,
       hash,
-      JSON.stringify({ summary, days, model: MODEL, timezone })
+      JSON.stringify({ summary, play, days, model: MODEL, timezone })
     );
   // Храним только последние 20 прогнозов
   store.db

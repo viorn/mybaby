@@ -24,7 +24,7 @@
         <div id="more-menu" class="more-menu hidden">
           <button class="more-item" data-tab="week" type="button">📊 Неделя</button>
           <button class="more-item" data-tab="toilet" type="button">💩 Туалет</button>
-          <button class="more-item hidden" id="prediction-menu-item" data-tab="prediction" type="button">🔮 Предсказание</button>
+          <button class="more-item hidden" id="prediction-menu-item" data-tab="prediction" type="button">🗓 План</button>
           <div id="auth-user" class="more-user hidden"></div>
           <button class="more-item hidden" id="auth-logout" type="button">Выйти</button>
         </div>
@@ -244,24 +244,49 @@
       </section>
     </div>
 
-    <!-- ==================== ПРЕДСКАЗАНИЕ ==================== -->
+    <!-- ==================== ПЛАН ==================== -->
     <div id="tab-prediction" class="hidden">
       <section class="timer prediction">
         <div class="prediction-head">
           <div class="prediction-title">
-            <h2>🔮 Предсказание</h2>
+            <h2>🗓 План на ближайшие два дня</h2>
             <div id="prediction-meta" class="feeding-hint"></div>
           </div>
-          <button id="prediction-refresh" class="ghost-btn hidden">Обновить</button>
+          <button id="prediction-refresh" class="ghost-btn hidden">Обновить план</button>
         </div>
+
+        <details class="prediction-profile">
+          <summary class="prediction-profile-head">
+            <span>👶 О малыше</span>
+            <span class="prediction-profile-hint">чтобы советы были точнее</span>
+          </summary>
+          <div class="prediction-profile-fields">
+            <label>Дата рождения
+              <input id="prediction-birth" type="date" />
+            </label>
+            <label>Пол
+              <select id="prediction-sex">
+                <option value="">не указан</option>
+                <option value="boy">мальчик</option>
+                <option value="girl">девочка</option>
+              </select>
+            </label>
+            <label class="prediction-profile-notes">Доп. информация
+              <textarea id="prediction-notes" rows="2" maxlength="500"
+                placeholder="Например: хотим увеличить дневной сон"></textarea>
+            </label>
+            <button id="prediction-profile-save" class="ghost-btn" type="button">Сохранить</button>
+          </div>
+        </details>
+
         <div id="prediction-status" class="prediction-status hidden"></div>
         <div id="prediction-empty" class="prediction-empty hidden">
           <p>Примерный распорядок на ближайшие два дня по последним двум неделям сна, кормлений и туалета.</p>
-          <button id="prediction-generate" class="timer-btn">Сгенерировать прогноз</button>
+          <button id="prediction-generate" class="timer-btn">Составить план</button>
         </div>
         <div id="prediction-body" class="prediction-body"></div>
         <div class="prediction-disclaimer">
-          Прогноз сгенерирован ИИ и не является медицинской рекомендацией.
+          План составлен ИИ и не является медицинской рекомендацией.
         </div>
       </section>
     </div>

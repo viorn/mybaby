@@ -1085,12 +1085,68 @@ $("home-import-file").addEventListener("change", async (ev) => {
   ev.target.value = "";
 });
 
-// ---------- предсказание ----------
+// ---------- план ----------
 // Экран доступен, только если сервер сообщил, что заданы OPENAI_API_KEY и OPENAI_MODEL.
-const predictionState = { enabled: false, timezone: "", payload: null, stale: false };
+const predictionState = {
+  enabled: false,
+  timezone: "",
+  payload: null,
+  stale: false,
+  generating: false,
+  error: null,
+};
+let predictionProfileLoaded = false;
+let predictionPoll = null;
+
+const PREDICTION_PENDING = "⏳ Составляю план… Можно закрыть страницу — генерация продолжится на сервере.";
 
 const predictionTime = (iso) =>
   new Date(iso).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+
+const loadPredictionProfile = async () => {
+  if (predictionProfileLoaded) return;
+  try {
+    const profile = await api("/api/profile");
+    const birth = $("prediction-birth");
+    const sex = $("prediction-sex");
+    const notes = $("prediction-notes");
+    if (birth.dataset.dirty !== "1") birth.value = profile.birth_date || "";
+    if (sex.dataset.dirty !== "1") sex.value = profile.sex || "";
+    if (notes.dataset.dirty !== "1") notes.value = profile.notes || "";
+    predictionProfileLoaded = true;
+  } catch {
+    /* профиль не критичен для работы экрана */
+  }
+};
+
+const savePredictionProfile = async () => {
+  const birth = $("prediction-birth").value || null;
+  const sex = $("prediction-sex").value || null;
+  const notes = $("prediction-notes").value.trim();
+  try {
+    await api("/api/profile", {
+      method: "PATCH",
+      body: JSON.stringify({ birth_date: birth, sex, notes }),
+    });
+    for (const id of ["prediction-birth", "prediction-sex", "prediction-notes"]) {
+      delete $(id).dataset.dirty;
+    }
+    await loadPrediction();
+    setPredictionNote("Профиль сохранён — план станет точнее после обновления.");
+  } catch (e) {
+    setPredictionNote(e.message, "error");
+  }
+};
+
+for (const id of ["prediction-birth", "prediction-sex", "prediction-notes"]) {
+  $(id).addEventListener("input", (e) => {
+    e.target.dataset.dirty = "1";
+  });
+  $(id).addEventListener("change", (e) => {
+    e.target.dataset.dirty = "1";
+  });
+}
+$("prediction-profile-save").addEventListener("click", savePredictionProfile);
 
 const setPredictionNote = (text, kind = "") => {
   const el = $("prediction-status");
@@ -1236,14 +1292,21 @@ const renderPredictionDay = (day) => {
 const renderPrediction = () => {
   const payload = predictionState.payload;
   const body = $("prediction-body");
+  // Сохраняем раскрытое состояние блока игр между перерисовками при опросе
+  const playOpen = $("prediction-play-details")?.open ?? false;
   body.innerHTML = "";
   renderPredictionMeta();
 
   if (!payload) {
-    $("prediction-empty").classList.remove("hidden");
     body.classList.add("hidden");
     $("prediction-refresh").classList.add("hidden");
-    setPredictionNote("");
+    if (predictionState.generating) {
+      $("prediction-empty").classList.add("hidden");
+      setPredictionNote(PREDICTION_PENDING);
+    } else {
+      $("prediction-empty").classList.remove("hidden");
+      setPredictionNote(predictionState.error?.message || "", predictionState.error ? "error" : "");
+    }
     return;
   }
 
@@ -1257,23 +1320,71 @@ const renderPrediction = () => {
     p.textContent = payload.summary;
     body.appendChild(p);
   }
+
+  if (payload.play?.length) {
+    const block = document.createElement("details");
+    block.className = "prediction-play";
+    block.id = "prediction-play-details";
+    block.open = playOpen; // по умолчанию свёрнут
+    const title = document.createElement("summary");
+    title.className = "prediction-section-title";
+    title.textContent = "🧸 Как играть и общаться";
+    const list = document.createElement("ul");
+    list.className = "prediction-play-list";
+    for (const idea of payload.play) {
+      const li = document.createElement("li");
+      li.textContent = idea;
+      list.appendChild(li);
+    }
+    block.append(title, list);
+    body.appendChild(block);
+  }
+
   for (const day of payload.days) body.appendChild(renderPredictionDay(day));
 
-  setPredictionNote(
-    predictionState.stale ? "Данные изменились — обновите прогноз, чтобы учесть новые записи." : ""
-  );
+  if (predictionState.generating) setPredictionNote(PREDICTION_PENDING);
+  else if (predictionState.error) setPredictionNote(predictionState.error.message, "error");
+  else
+    setPredictionNote(
+      predictionState.stale ? "Данные изменились — обновите план, чтобы учесть новые записи." : ""
+    );
 };
 
-async function loadPrediction() {
+const stopPredictionPolling = () => {
+  if (predictionPoll) {
+    clearInterval(predictionPoll);
+    predictionPoll = null;
+  }
+};
+
+const startPredictionPolling = () => {
+  if (predictionPoll) return;
+  predictionPoll = setInterval(() => loadPrediction(true), 3000);
+};
+
+const networkErrorText = (e) =>
+  e?.message === "Failed to fetch"
+    ? "Не удалось связаться с сервером. Проверьте соединение и повторите."
+    : e.message;
+
+async function loadPrediction(fromPoll = false) {
   if (!predictionState.enabled) return;
+  loadPredictionProfile();
   try {
     const data = await api("/api/prediction");
     predictionState.payload = data.prediction;
     predictionState.stale = !!data.stale;
+    predictionState.generating = !!data.generating;
+    predictionState.error = data.error || null;
     if (data.prediction?.timezone) predictionState.timezone = data.prediction.timezone;
     renderPrediction();
+    if (predictionState.generating) startPredictionPolling();
+    else stopPredictionPolling();
   } catch (e) {
-    setPredictionNote(e.message, "error");
+    if (fromPoll) stopPredictionPolling();
+    predictionState.generating = false;
+    predictionState.error = { message: networkErrorText(e) };
+    renderPrediction();
   }
 }
 
@@ -1293,16 +1404,34 @@ const generatePrediction = async () => {
   const btn = $("prediction-generate");
   const refreshBtn = $("prediction-refresh");
   if (btn.disabled) return;
+
+  // Генерация уже идёт — просто показываем прогресс и опрос
+  if (predictionState.generating) {
+    setPredictionNote(PREDICTION_PENDING);
+    startPredictionPolling();
+    return;
+  }
+
   btn.disabled = true;
   refreshBtn.disabled = true;
-  setPredictionNote("⏳ Генерирую прогноз — это может занять до минуты…");
+  predictionState.generating = true;
+  predictionState.error = null;
+  setPredictionNote(PREDICTION_PENDING);
   try {
     const data = await api("/api/prediction", { method: "POST" });
-    predictionState.payload = data.prediction;
-    predictionState.stale = false;
-    renderPrediction();
+    if (data.prediction) {
+      predictionState.payload = data.prediction;
+      predictionState.stale = false;
+      predictionState.generating = false;
+      renderPrediction();
+    } else {
+      renderPrediction();
+      startPredictionPolling();
+    }
   } catch (e) {
-    setPredictionNote(e.message, "error");
+    predictionState.generating = false;
+    predictionState.error = { message: networkErrorText(e) };
+    renderPrediction();
   } finally {
     btn.disabled = false;
     refreshBtn.disabled = false;

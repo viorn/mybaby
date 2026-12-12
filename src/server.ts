@@ -17,13 +17,13 @@ import indexHtml from "../public/index.html" with { type: "file" };
 import styleCss from "../public/style.css" with { type: "file" };
 import appJs from "../public/app.js" with { type: "file" };
 import {
-  AiError,
-  generatePrediction,
   getLastPrediction,
+  getPredictionJob,
   isStale,
   predictionEnabled,
   predictionModel,
   requestTimeoutMs,
+  startPrediction,
   timezone,
 } from "./ai";
 import whiteNoiseMp3 from "../public/white_noise.mp3" with { type: "file" };
@@ -263,6 +263,46 @@ const server = Bun.serve<{ login: string | null }>({
         return json(store.getActive() ?? null);
       }
 
+      // ---------- Профиль малыша (для персональных советов) ----------
+      if (pathname === "/api/profile" && req.method === "GET") {
+        return json(store.getProfile());
+      }
+
+      if (pathname === "/api/profile" && req.method === "PATCH") {
+        const rawBirth = body.birth_date;
+        const birth =
+          rawBirth === null || rawBirth === undefined || rawBirth === ""
+            ? null
+            : String(rawBirth).trim();
+
+        if (birth) {
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(birth))
+            return json({ error: "Дата рождения должна быть в формате YYYY-MM-DD" }, 400);
+          const [y, m, d] = birth.split("-").map(Number);
+          const date = new Date(y, m - 1, d);
+          if (
+            Number.isNaN(date.getTime()) ||
+            date.getFullYear() !== y ||
+            date.getMonth() !== m - 1 ||
+            date.getDate() !== d ||
+            y < 2000 ||
+            date.getTime() > Date.now()
+          )
+            return json({ error: "Некорректная дата рождения" }, 400);
+        }
+
+        const rawSex = body.sex;
+        const sex =
+          rawSex === null || rawSex === undefined || rawSex === "" ? null : String(rawSex);
+        if (sex !== null && sex !== "boy" && sex !== "girl")
+          return json({ error: "Пол должен быть boy или girl" }, 400);
+
+        const notes = typeof body.notes === "string" ? body.notes.trim().slice(0, 500) : "";
+        const profile = store.setProfile(birth, sex as "boy" | "girl" | null, notes);
+        broadcast(login, { type: "changed" });
+        return json(profile);
+      }
+
       // ---------- Предсказание (доступно только при заданных ключе и модели) ----------
       if (pathname === "/api/prediction/status" && req.method === "GET") {
         return json({
@@ -274,22 +314,26 @@ const server = Bun.serve<{ login: string | null }>({
 
       if (pathname === "/api/prediction" && req.method === "GET") {
         if (!predictionEnabled)
-          return json({ error: "Предсказание недоступно: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 404);
+          return json({ error: "План недоступен: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 404);
         const prediction = getLastPrediction(store);
-        return json({ prediction, stale: isStale(store, prediction) });
+        const job = getPredictionJob(store);
+        return json({
+          prediction,
+          stale: isStale(store, prediction),
+          generating: job.running,
+          error: job.error,
+        });
       }
 
       if (pathname === "/api/prediction" && req.method === "POST") {
         if (!predictionEnabled)
-          return json({ error: "Предсказание недоступно: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 403);
-        try {
-          const prediction = await generatePrediction(store);
-          return json({ prediction });
-        } catch (e) {
-          if (e instanceof AiError) return json({ error: e.message }, e.status);
-          console.error("[prediction]", e);
-          return json({ error: "Не удалось сгенерировать прогноз" }, 500);
-        }
+          return json({ error: "План недоступен: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 403);
+        // Свежий кэш отдаём сразу
+        const cached = getLastPrediction(store);
+        if (cached && !isStale(store, cached)) return json({ prediction: cached });
+        // Иначе запускаем фоновую генерацию и сразу отвечаем клиенту
+        startPrediction(store);
+        return json({ status: "generating", generating: true }, 202);
       }
 
       if (pathname === "/api/entries" && req.method === "GET") {

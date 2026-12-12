@@ -39,6 +39,22 @@ const initSchema = (db: Database) => {
       payload TEXT NOT NULL
     );
   `);
+
+  // Профиль малыша (одна строка на базу пользователя)
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS profile (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      birth_date TEXT,
+      sex TEXT,
+      notes TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  // Миграция: таблица profile могла быть создана без поля notes
+  const profileColumns = db.query<{ name: string }, []>("PRAGMA table_info(profile)").all();
+  if (!profileColumns.some((col) => col.name === "notes")) {
+    db.exec("ALTER TABLE profile ADD COLUMN notes TEXT NOT NULL DEFAULT '';");
+  }
 };
 
 export type Entry = {
@@ -58,6 +74,14 @@ export type Poop = {
   id: number;
   at: string; // ISO UTC — время события
   note: string;
+};
+
+export type Sex = "boy" | "girl";
+
+export type Profile = {
+  birth_date: string | null; // YYYY-MM-DD, локальная дата рождения
+  sex: Sex | null;
+  notes: string; // свободные пожелания родителей (например, «хотим увеличить дневной сон»)
 };
 
 // -------------------- база одного пользователя --------------------
@@ -88,6 +112,9 @@ export type Store = {
   createPoop(at: string, note?: string): Poop;
   updatePoop(id: number, at: string, note: string): Poop | undefined;
   deletePoop(id: number): boolean;
+
+  getProfile(): Profile;
+  setProfile(birthDate: string | null, sex: Sex | null, notes: string): Profile;
 };
 
 export const openStore = (path: string): Store => {
@@ -216,6 +243,21 @@ export const openStore = (path: string): Store => {
         .get(at, note, id) ?? undefined,
 
     deletePoop: (id) => db.query("DELETE FROM poops WHERE id = ?").run(id).changes > 0,
+
+    // ---------- Профиль малыша ----------
+    getProfile: () =>
+      db
+        .query<Profile, []>("SELECT birth_date, sex, notes FROM profile WHERE id = 1")
+        .get() ?? { birth_date: null, sex: null, notes: "" },
+
+    setProfile: (birthDate, sex, notes) =>
+      db
+        .query<Profile, [string | null, string | null, string]>(
+          `INSERT INTO profile (id, birth_date, sex, notes) VALUES (1, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET birth_date = excluded.birth_date, sex = excluded.sex, notes = excluded.notes
+           RETURNING birth_date, sex, notes`
+        )
+        .get(birthDate, sex, notes)!,
   };
 };
 

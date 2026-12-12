@@ -627,6 +627,60 @@ dialog h3 { margin-bottom: 4px; font-size: 1rem; }
 .prediction-title h2 { text-align: left; }
 .prediction-head .ghost-btn:disabled { color: var(--border); cursor: default; }
 
+.prediction-profile {
+  margin: 12px 0 4px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #fbfbf9;
+}
+.prediction-profile-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.prediction-profile-head::-webkit-details-marker { display: none; }
+.prediction-profile-head::after {
+  content: "▸";
+  color: var(--muted);
+  font-weight: 400;
+}
+.prediction-profile[open] > .prediction-profile-head::after { content: "▾"; }
+.prediction-profile[open] > .prediction-profile-head { margin-bottom: 10px; }
+.prediction-profile-hint { color: var(--muted); font-weight: 400; font-size: 0.75rem; }
+.prediction-profile-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+  margin-top: 10px;
+}
+.prediction-profile-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+.prediction-profile-fields input,
+.prediction-profile-fields select,
+.prediction-profile-fields textarea {
+  font: inherit;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--fg);
+}
+.prediction-profile-fields textarea { resize: vertical; min-height: 44px; }
+.prediction-profile-fields .prediction-profile-notes { flex-basis: 100%; }
+.prediction-profile-fields .ghost-btn { padding: 9px 6px; }
+
 .prediction-status {
   margin: 12px 0;
   padding: 10px 12px;
@@ -653,6 +707,36 @@ dialog h3 { margin-bottom: 4px; font-size: 1rem; }
   margin: 8px 0 14px;
   font-size: 0.9rem;
   text-align: left;
+}
+
+.prediction-play {
+  margin: 4px 0 16px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  text-align: left;
+}
+.prediction-section-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+.prediction-section-title::-webkit-details-marker { display: none; }
+.prediction-section-title::after {
+  content: "▸";
+  float: right;
+  color: var(--muted);
+  font-weight: 400;
+}
+.prediction-play[open] > .prediction-section-title::after { content: "▾"; }
+.prediction-play[open] > .prediction-section-title { margin-bottom: 6px; }
+.prediction-play-list {
+  margin: 0 0 0 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.85rem;
 }
 
 .prediction-day {
