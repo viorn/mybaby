@@ -9,6 +9,12 @@ fi
 
 chown -R mybaby:mybaby /var/lib/mybaby
 
+# users.json читает сервис, но менять его должен только root
+if [ -f /etc/mybaby/users.json ]; then
+  chown root:mybaby /etc/mybaby/users.json || true
+  chmod 640 /etc/mybaby/users.json || true
+fi
+
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload || true
   systemctl enable mybaby.service || true

@@ -2,12 +2,18 @@
 const $ = (id) => document.getElementById(id);
 
 const api = async (path, opts = {}) => {
+  const { authOptional = false, ...fetchOpts } = opts;
   const res = await fetch(path, {
     headers: { "content-type": "application/json" },
-    ...opts,
+    ...fetchOpts,
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
+    // Токен истёк или удалён: перезагружаемся, boot покажет экран входа.
+    // Для самого логина проверка отключена (authOptional).
+    if (res.status === 401 && authEnabled && !authOptional) {
+      location.reload();
+    }
     // status нужен для тихой обработки конфликтов (409) между клиентами
     throw Object.assign(new Error(data.error || `HTTP ${res.status}`), { status: res.status });
   }
@@ -1330,24 +1336,139 @@ const refresh = async () => {
   if (predictionState.payload && !$("tab-prediction").classList.contains("hidden")) loadPrediction();
 };
 
-refresh();
-loadPredictionStatus();
+// ---------- авторизация ----------
+let authEnabled = false;
+let currentUser = null;
+let appStarted = false;
+
+const showLogin = (message = "") => {
+  currentUser = null;
+  closeWs();
+  appStarted = false;
+  $("login-screen").classList.remove("hidden");
+  $("auth-user").classList.add("hidden");
+  $("auth-logout").classList.add("hidden");
+  const error = $("login-error");
+  error.textContent = message;
+  error.classList.toggle("hidden", !message);
+  setTimeout(() => $("login-name").focus(), 0);
+};
+
+const hideLogin = () => $("login-screen").classList.add("hidden");
+
+const updateAuthUI = () => {
+  $("auth-user").textContent = currentUser ? `👤 ${currentUser}` : "";
+  $("auth-user").classList.toggle("hidden", !currentUser);
+  $("auth-logout").classList.toggle("hidden", !currentUser);
+};
+
+// WebSocket не открываем, пока пользователь не вошёл
+const closeWs = () => {
+  if (!ws) return;
+  const socket = ws;
+  ws = null;
+  socket.onclose = null;
+  socket.close();
+};
+
+$("login-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = $("login-submit");
+  const error = $("login-error");
+  error.classList.add("hidden");
+  btn.disabled = true;
+  try {
+    await api("/api/auth/login", {
+      method: "POST",
+      authOptional: true,
+      body: JSON.stringify({
+        login: $("login-name").value.trim(),
+        password: $("login-password").value,
+      }),
+    });
+    location.reload();
+  } catch (e) {
+    error.textContent = e.message;
+    error.classList.remove("hidden");
+    $("login-password").value = "";
+    $("login-password").focus();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("auth-logout").addEventListener("click", async () => {
+  try {
+    await api("/api/auth/logout", { method: "POST", authOptional: true });
+  } catch {
+    /* всё равно перезагружаемся */
+  }
+  closeWs();
+  location.reload();
+});
 
 // ---------- WebSocket: сервер сообщает об изменениях ----------
+let ws = null;
 const connectWs = () => {
-  const ws = new WebSocket(`ws://${location.host}/ws`);
-  ws.onmessage = (ev) => {
+  if ((authEnabled && !currentUser) || ws) return;
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${proto}//${location.host}/ws`);
+  ws = socket;
+  socket.onmessage = (ev) => {
     try {
       if (JSON.parse(ev.data).type === "changed") refresh();
     } catch {
       /* игнорируем некорректные сообщения */
     }
   };
-  ws.onclose = () => setTimeout(connectWs, 3000); // авто-переподключение
-  ws.onerror = () => ws.close();
+  socket.onclose = () => {
+    if (ws !== socket) return;
+    ws = null;
+    setTimeout(connectWs, 3000); // авто-переподключение
+  };
+  socket.onerror = () => socket.close();
 };
 
-connectWs();
+const startApp = async () => {
+  if (appStarted) return;
+  appStarted = true;
+  try {
+    await refresh();
+    await loadPredictionStatus();
+    connectWs();
+  } catch (e) {
+    // 401 уже обработан в api() перезагрузкой; остальное просто логируем
+    console.error(e);
+  }
+};
+
+const boot = async () => {
+  let status;
+  try {
+    status = await api("/api/auth/status", { authOptional: true });
+  } catch {
+    showLogin("Не удалось связаться с сервером");
+    return;
+  }
+
+  authEnabled = Boolean(status?.enabled);
+  if (!authEnabled) {
+    hideLogin();
+    await startApp();
+    return;
+  }
+
+  if (status.authenticated && status.login) {
+    currentUser = status.login;
+    updateAuthUI();
+    hideLogin();
+    await startApp();
+  } else {
+    showLogin();
+  }
+};
+
+boot();
 
 setInterval(() => {
   tick();

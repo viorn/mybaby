@@ -25,6 +25,8 @@
           <button class="more-item" data-tab="week" type="button">📊 Неделя</button>
           <button class="more-item" data-tab="toilet" type="button">💩 Туалет</button>
           <button class="more-item hidden" id="prediction-menu-item" data-tab="prediction" type="button">🔮 Предсказание</button>
+          <div id="auth-user" class="more-user hidden"></div>
+          <button class="more-item hidden" id="auth-logout" type="button">Выйти</button>
         </div>
       </div>
     </nav>
@@ -264,6 +266,22 @@
       </section>
     </div>
   </main>
+
+  <!-- Экран входа (появляется, только если настроен users.json) -->
+  <section id="login-screen" class="login-screen hidden" aria-labelledby="login-title">
+    <form id="login-form" class="login-card">
+      <h1 id="login-title">🌙 Сон малыша</h1>
+      <p class="login-subtitle">Войдите, чтобы открыть журнал</p>
+      <label>Логин
+        <input id="login-name" type="text" autocomplete="username" required autofocus />
+      </label>
+      <label>Пароль
+        <input id="login-password" type="password" autocomplete="current-password" required />
+      </label>
+      <div id="login-error" class="login-error hidden" role="alert"></div>
+      <button id="login-submit" type="submit" class="timer-btn">Войти</button>
+    </form>
+  </section>
 
   <!-- Диалог редактирования сна -->
   <dialog id="edit-dialog">

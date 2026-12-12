@@ -717,3 +717,69 @@ dialog h3 { margin-bottom: 4px; font-size: 1rem; }
   color: var(--muted);
   text-align: center;
 }
+
+/* ---- Экран входа ---- */
+.login-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: var(--bg);
+}
+.login-card {
+  width: 100%;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 24px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
+}
+.login-card h1 {
+  font-size: 1.4rem;
+  text-align: center;
+}
+.login-subtitle {
+  margin-top: -6px;
+  text-align: center;
+  font-size: 0.92rem;
+  color: var(--muted);
+}
+.login-card label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 0.9rem;
+  color: var(--muted);
+}
+.login-card input {
+  font: inherit;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg);
+  color: var(--fg);
+}
+.login-card input:focus {
+  outline: 2px solid var(--accent-soft);
+  border-color: var(--accent);
+}
+.login-error {
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--danger);
+}
+
+.more-user {
+  padding: 10px 12px;
+  margin-top: 2px;
+  border-top: 1px solid var(--border);
+  font-size: 0.9rem;
+  color: var(--muted);
+}

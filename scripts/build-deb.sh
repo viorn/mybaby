@@ -34,11 +34,14 @@ done
 cp packaging/mybaby.service "${TREE}/lib/systemd/system/mybaby.service"
 cp packaging/mybaby.env "${TREE}/etc/mybaby/mybaby.env"
 chmod 644 "${TREE}/etc/mybaby/mybaby.env"
+cp packaging/users.json "${TREE}/etc/mybaby/users.json"
+chmod 640 "${TREE}/etc/mybaby/users.json"
 
 # conffiles: dpkg сохраняет пользовательские правки при обновлении пакета
 cat > "${TREE}/DEBIAN/conffiles" <<EOF
 /lib/systemd/system/mybaby.service
 /etc/mybaby/mybaby.env
+/etc/mybaby/users.json
 EOF
 
 echo "==> dpkg-deb"

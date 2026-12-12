@@ -2,12 +2,7 @@
 // Экран «Предсказание» доступен, только если заданы OPENAI_API_KEY и OPENAI_MODEL.
 // Времена ввода/вывода — локальные («стенные») часы сервера; модели их
 // конвертировать запрещено. В БД/API прогноз хранится уже в ISO UTC.
-import db, {
-  listEntriesRange,
-  listFeedingsRange,
-  listPoopsRange,
-  getActive,
-} from "./db";
+import type { Store } from "./db";
 
 const API_KEY = process.env.OPENAI_API_KEY?.trim() ?? "";
 const MODEL = process.env.OPENAI_MODEL?.trim() ?? "";
@@ -95,13 +90,13 @@ const dateKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
 
 type DayHistory = { date: string; sleep: string[]; feedings: string[]; poops: string[] };
 
-const collectContext = () => {
+const collectContext = (store: Store) => {
   const from = localMidnight(HISTORY_DAYS).toISOString();
   const to = new Date(localMidnight(-1).getTime() - 1).toISOString(); // до конца сегодняшнего дня
-  const sleeps = listEntriesRange(from, to);
-  const feedings = listFeedingsRange(from, to);
-  const poops = listPoopsRange(from, to);
-  const active = getActive();
+  const sleeps = store.listEntriesRange(from, to);
+  const feedings = store.listFeedingsRange(from, to);
+  const poops = store.listPoopsRange(from, to);
+  const active = store.getActive();
 
   // Компактная история по дням вместо полных записей: экономит токены
   // и время локальных моделей. Времена — только «стенные» ЧЧ:ММ.
@@ -451,14 +446,7 @@ const normalize = (
 
 // ---------- кэш ----------
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS predictions (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    created_at TEXT NOT NULL,
-    data_hash TEXT NOT NULL,
-    payload TEXT NOT NULL
-  );
-`);
+// ---------- кэш (отдельный для каждой базы пользователя) ----------
 
 const rowToPrediction = (row: any): Prediction => ({
   ...JSON.parse(row.payload),
@@ -466,44 +454,47 @@ const rowToPrediction = (row: any): Prediction => ({
   hash: row.data_hash,
 });
 
-export const getLastPrediction = (): Prediction | null => {
-  const row = db
+export const getLastPrediction = (store: Store): Prediction | null => {
+  const row = store.db
     .query<any, []>("SELECT * FROM predictions ORDER BY id DESC LIMIT 1")
     .get();
   return row ? rowToPrediction(row) : null;
 };
 
-export const isStale = (p: Prediction | null): boolean => {
+export const isStale = (store: Store, p: Prediction | null): boolean => {
   if (!p) return true;
   if (Date.now() - new Date(p.created_at).getTime() > TTL_MS) return true;
   if (p.timezone !== timezone) return true;
   // Данные изменились с момента генерации — прогноз устарел
-  return p.hash !== dataHash(collectContext());
+  return p.hash !== dataHash(collectContext(store));
 };
 
-let inflight: Promise<Prediction> | null = null;
+const inflight = new Map<string, Promise<Prediction>>();
 
-export const generatePrediction = async (): Promise<Prediction> => {
-  if (inflight) return inflight;
-  inflight = doGenerate().finally(() => {
-    inflight = null;
+export const generatePrediction = async (store: Store): Promise<Prediction> => {
+  const pending = inflight.get(store.path);
+  if (pending) return pending;
+
+  const promise = doGenerate(store).finally(() => {
+    inflight.delete(store.path);
   });
-  return inflight;
+  inflight.set(store.path, promise);
+  return promise;
 };
 
-const doGenerate = async (): Promise<Prediction> => {
+const doGenerate = async (store: Store): Promise<Prediction> => {
   if (!predictionEnabled) throw new AiError("Предсказание отключено: не задан ключ или модель", 403);
-  const ctx = collectContext();
+  const ctx = collectContext(store);
   if (ctx.sleepCount < 3)
     throw new AiError("Недостаточно данных: нужно хотя бы 3 записи сна", 422);
 
   const hash = dataHash(ctx);
-  const last = getLastPrediction();
-  const lastRow = db
+  const last = getLastPrediction(store);
+  const lastRow = store.db
     .query<any, []>("SELECT * FROM predictions ORDER BY id DESC LIMIT 1")
     .get();
 
-  if (last && lastRow && lastRow.data_hash === hash && !isStale(last)) return last;
+  if (last && lastRow && lastRow.data_hash === hash && !isStale(store, last)) return last;
 
   // Защита от спама платными вызовами: не чаще раза в минуту
   const lastCreated = last ? new Date(last.created_at).getTime() : 0;
@@ -519,13 +510,17 @@ const doGenerate = async (): Promise<Prediction> => {
     timezone,
     hash,
   };
-  db.query("INSERT INTO predictions (created_at, data_hash, payload) VALUES (?, ?, ?)").run(
-    payload.created_at,
-    hash,
-    JSON.stringify({ summary, days, model: MODEL, timezone })
-  );
+  store.db
+    .query("INSERT INTO predictions (created_at, data_hash, payload) VALUES (?, ?, ?)")
+    .run(
+      payload.created_at,
+      hash,
+      JSON.stringify({ summary, days, model: MODEL, timezone })
+    );
   // Храним только последние 20 прогнозов
-  db.query("DELETE FROM predictions WHERE id NOT IN (SELECT id FROM predictions ORDER BY id DESC LIMIT 20)").run();
+  store.db
+    .query("DELETE FROM predictions WHERE id NOT IN (SELECT id FROM predictions ORDER BY id DESC LIMIT 20)")
+    .run();
   return payload;
 };
 

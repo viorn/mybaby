@@ -1,16 +1,45 @@
 import { Database } from "bun:sqlite";
+import { mkdirSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
-const db = new Database("sleep.db");
-db.exec("PRAGMA journal_mode = WAL;");
+// ---------- общая схема для каждой базы пользователя ----------
+const initSchema = (db: Database) => {
+  db.exec("PRAGMA journal_mode = WAL;");
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS entries (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    started_at TEXT NOT NULL,
-    ended_at TEXT,
-    note TEXT NOT NULL DEFAULT ''
-  );
-`);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS entries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      started_at TEXT NOT NULL,
+      ended_at TEXT,
+      note TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS feedings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      amount_ml INTEGER NOT NULL DEFAULT 60
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS poops (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      at TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS predictions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_at TEXT NOT NULL,
+      data_hash TEXT NOT NULL,
+      payload TEXT NOT NULL
+    );
+  `);
+};
 
 export type Entry = {
   id: number;
@@ -25,156 +54,183 @@ export type Feeding = {
   amount_ml: number;
 };
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS feedings (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    at TEXT NOT NULL,
-    amount_ml INTEGER NOT NULL DEFAULT 60
-  );
-`);
-
 export type Poop = {
   id: number;
   at: string; // ISO UTC — время события
   note: string;
 };
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS poops (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    at TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT ''
-  );
-`);
+// -------------------- база одного пользователя --------------------
+export type Store = {
+  path: string;
+  db: Database;
 
-export const getActive = (): Entry | undefined =>
-  db
-    .query<Entry, []>("SELECT * FROM entries WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1")
-    .get() ?? undefined;
+  getActive(): Entry | undefined;
+  listEntries(): Entry[];
+  listEntriesRange(fromIso: string, toIso: string): Entry[];
+  getEntry(id: number): Entry | undefined;
+  createEntry(startedAt: string, endedAt: string | null, note?: string): Entry;
+  startSleep(startedAt: string, note?: string): Entry | undefined;
+  stopSleep(endedAt: string): Entry | undefined;
+  updateEntry(id: number, startedAt: string, endedAt: string | null, note: string): Entry | undefined;
+  deleteEntry(id: number): boolean;
 
-// Без лимита: журнал и обзоры должны показывать всю историю, а не последние 200
-export const listEntries = (): Entry[] =>
-  db.query<Entry, []>("SELECT * FROM entries ORDER BY started_at DESC").all();
+  listFeedings(): Feeding[];
+  getFeeding(id: number): Feeding | undefined;
+  listFeedingsRange(fromIso: string, toIso: string): Feeding[];
+  createFeeding(at: string, amountMl: number): Feeding;
+  updateFeeding(id: number, at: string, amountMl: number): Feeding | undefined;
+  deleteFeeding(id: number): boolean;
 
-// Выборка за диапазон дат (границы — ISO-строки, сравнение лексикографическое)
-export const listEntriesRange = (fromIso: string, toIso: string): Entry[] =>
-  db
-    .query<Entry, [string, string]>(
-      "SELECT * FROM entries WHERE started_at >= ? AND started_at <= ? ORDER BY started_at ASC"
-    )
-    .all(fromIso, toIso);
+  listPoops(): Poop[];
+  getPoop(id: number): Poop | undefined;
+  listPoopsRange(fromIso: string, toIso: string): Poop[];
+  createPoop(at: string, note?: string): Poop;
+  updatePoop(id: number, at: string, note: string): Poop | undefined;
+  deletePoop(id: number): boolean;
+};
 
-export const getEntry = (id: number): Entry | undefined =>
-  db.query<Entry, [number]>("SELECT * FROM entries WHERE id = ?").get(id) ?? undefined;
+export const openStore = (path: string): Store => {
+  const resolved = resolve(path);
+  mkdirSync(dirname(resolved), { recursive: true });
+  const db = new Database(resolved);
+  initSchema(db);
 
-export const createEntry = (
-  startedAt: string,
-  endedAt: string | null,
-  note = ""
-): Entry =>
-  db
-    .query<Entry, [string, string | null, string]>(
-      "INSERT INTO entries (started_at, ended_at, note) VALUES (?, ?, ?) RETURNING *"
-    )
-    .get(startedAt, endedAt, note)!;
+  return {
+    path: resolved,
+    db,
 
-// Атомарный старт: вставка происходит только если активного сна нет.
-// SQLite сериализует записи (WAL, один пишущий), поэтому WHERE NOT EXISTS
-// внутри одного INSERT не даёт двум параллельным клиентам открыть два сна.
-export const startSleep = (startedAt: string, note = ""): Entry | undefined =>
-  db
-    .query<Entry, [string, string | null, string]>(
-      `INSERT INTO entries (started_at, ended_at, note)
-       SELECT ?, ?, ?
-       WHERE NOT EXISTS (SELECT 1 FROM entries WHERE ended_at IS NULL)
-       RETURNING *`
-    )
-    .get(startedAt, null, note) ?? undefined;
+    getActive: () =>
+      db
+        .query<Entry, []>("SELECT * FROM entries WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1")
+        .get() ?? undefined,
 
-// Атомарный стоп: завершаем единственный активный сон (ended_at IS NULL).
-export const stopSleep = (endedAt: string): Entry | undefined =>
-  db
-    .query<Entry, [string]>(
-      "UPDATE entries SET ended_at = ? WHERE ended_at IS NULL RETURNING *"
-    )
-    .get(endedAt) ?? undefined;
+    // Без лимита: журнал и обзоры должны показывать всю историю, а не последние 200
+    listEntries: () =>
+      db.query<Entry, []>("SELECT * FROM entries ORDER BY started_at DESC").all(),
 
-export const updateEntry = (
-  id: number,
-  startedAt: string,
-  endedAt: string | null,
-  note: string
-): Entry | undefined =>
-  db
-    .query<Entry, [string, string | null, string, number]>(
-      "UPDATE entries SET started_at = ?, ended_at = ?, note = ? WHERE id = ? RETURNING *"
-    )
-    .get(startedAt, endedAt, note, id) ?? undefined;
+    // Выборка за диапазон дат (границы — ISO-строки, сравнение лексикографическое)
+    listEntriesRange: (fromIso, toIso) =>
+      db
+        .query<Entry, [string, string]>(
+          "SELECT * FROM entries WHERE started_at >= ? AND started_at <= ? ORDER BY started_at ASC"
+        )
+        .all(fromIso, toIso),
 
-export const deleteEntry = (id: number): boolean =>
-  db.query("DELETE FROM entries WHERE id = ?").run(id).changes > 0;
+    getEntry: (id) =>
+      db.query<Entry, [number]>("SELECT * FROM entries WHERE id = ?").get(id) ?? undefined,
 
-// ---------- Питание ----------
-export const listFeedings = (): Feeding[] =>
-  db.query<Feeding, []>("SELECT * FROM feedings ORDER BY at DESC").all();
+    createEntry: (startedAt, endedAt, note = "") =>
+      db
+        .query<Entry, [string, string | null, string]>(
+          "INSERT INTO entries (started_at, ended_at, note) VALUES (?, ?, ?) RETURNING *"
+        )
+        .get(startedAt, endedAt, note)!,
 
-export const getFeeding = (id: number): Feeding | undefined =>
-  db.query<Feeding, [number]>("SELECT * FROM feedings WHERE id = ?").get(id) ?? undefined;
+    // Атомарный старт: вставка происходит только если активного сна нет.
+    // SQLite сериализует записи (WAL, один пишущий), поэтому WHERE NOT EXISTS
+    // внутри одного INSERT не даёт двум параллельным клиентам открыть два сна.
+    startSleep: (startedAt, note = "") =>
+      db
+        .query<Entry, [string, string | null, string]>(
+          `INSERT INTO entries (started_at, ended_at, note)
+           SELECT ?, ?, ?
+           WHERE NOT EXISTS (SELECT 1 FROM entries WHERE ended_at IS NULL)
+           RETURNING *`
+        )
+        .get(startedAt, null, note) ?? undefined,
 
-export const listFeedingsRange = (fromIso: string, toIso: string): Feeding[] =>
-  db
-    .query<Feeding, [string, string]>(
-      "SELECT * FROM feedings WHERE at >= ? AND at <= ? ORDER BY at ASC"
-    )
-    .all(fromIso, toIso);
+    // Атомарный стоп: завершаем единственный активный сон (ended_at IS NULL).
+    stopSleep: (endedAt) =>
+      db
+        .query<Entry, [string]>(
+          "UPDATE entries SET ended_at = ? WHERE ended_at IS NULL RETURNING *"
+        )
+        .get(endedAt) ?? undefined,
 
-export const createFeeding = (at: string, amountMl: number): Feeding =>
-  db
-    .query<Feeding, [string, number]>(
-      "INSERT INTO feedings (at, amount_ml) VALUES (?, ?) RETURNING *"
-    )
-    .get(at, amountMl)!;
+    updateEntry: (id, startedAt, endedAt, note) =>
+      db
+        .query<Entry, [string, string | null, string, number]>(
+          "UPDATE entries SET started_at = ?, ended_at = ?, note = ? WHERE id = ? RETURNING *"
+        )
+        .get(startedAt, endedAt, note, id) ?? undefined,
 
-export const updateFeeding = (id: number, at: string, amountMl: number): Feeding | undefined =>
-  db
-    .query<Feeding, [string, number, number]>(
-      "UPDATE feedings SET at = ?, amount_ml = ? WHERE id = ? RETURNING *"
-    )
-    .get(at, amountMl, id) ?? undefined;
+    deleteEntry: (id) => db.query("DELETE FROM entries WHERE id = ?").run(id).changes > 0,
 
-export const deleteFeeding = (id: number): boolean =>
-  db.query("DELETE FROM feedings WHERE id = ?").run(id).changes > 0;
+    // ---------- Питание ----------
+    listFeedings: () =>
+      db.query<Feeding, []>("SELECT * FROM feedings ORDER BY at DESC").all(),
 
-// ---------- Покаканья ----------
-export const listPoops = (): Poop[] =>
-  db.query<Poop, []>("SELECT * FROM poops ORDER BY at DESC").all();
+    getFeeding: (id) =>
+      db.query<Feeding, [number]>("SELECT * FROM feedings WHERE id = ?").get(id) ?? undefined,
 
-export const getPoop = (id: number): Poop | undefined =>
-  db.query<Poop, [number]>("SELECT * FROM poops WHERE id = ?").get(id) ?? undefined;
+    listFeedingsRange: (fromIso, toIso) =>
+      db
+        .query<Feeding, [string, string]>(
+          "SELECT * FROM feedings WHERE at >= ? AND at <= ? ORDER BY at ASC"
+        )
+        .all(fromIso, toIso),
 
-// Выборка за диапазон дат (границы — ISO-строки, сравнение лексикографическое)
-export const listPoopsRange = (fromIso: string, toIso: string): Poop[] =>
-  db
-    .query<Poop, [string, string]>(
-      "SELECT * FROM poops WHERE at >= ? AND at <= ? ORDER BY at ASC"
-    )
-    .all(fromIso, toIso);
+    createFeeding: (at, amountMl) =>
+      db
+        .query<Feeding, [string, number]>(
+          "INSERT INTO feedings (at, amount_ml) VALUES (?, ?) RETURNING *"
+        )
+        .get(at, amountMl)!,
 
-export const createPoop = (at: string, note = ""): Poop =>
-  db
-    .query<Poop, [string, string]>(
-      "INSERT INTO poops (at, note) VALUES (?, ?) RETURNING *"
-    )
-    .get(at, note)!;
+    updateFeeding: (id, at, amountMl) =>
+      db
+        .query<Feeding, [string, number, number]>(
+          "UPDATE feedings SET at = ?, amount_ml = ? WHERE id = ? RETURNING *"
+        )
+        .get(at, amountMl, id) ?? undefined,
 
-export const updatePoop = (id: number, at: string, note: string): Poop | undefined =>
-  db
-    .query<Poop, [string, string, number]>(
-      "UPDATE poops SET at = ?, note = ? WHERE id = ? RETURNING *"
-    )
-    .get(at, note, id) ?? undefined;
+    deleteFeeding: (id) => db.query("DELETE FROM feedings WHERE id = ?").run(id).changes > 0,
 
-export const deletePoop = (id: number): boolean =>
-  db.query("DELETE FROM poops WHERE id = ?").run(id).changes > 0;
+    // ---------- Покаканья ----------
+    listPoops: () => db.query<Poop, []>("SELECT * FROM poops ORDER BY at DESC").all(),
 
-export default db;
+    getPoop: (id) =>
+      db.query<Poop, [number]>("SELECT * FROM poops WHERE id = ?").get(id) ?? undefined,
+
+    // Выборка за диапазон дат (границы — ISO-строки, сравнение лексикографическое)
+    listPoopsRange: (fromIso, toIso) =>
+      db
+        .query<Poop, [string, string]>(
+          "SELECT * FROM poops WHERE at >= ? AND at <= ? ORDER BY at ASC"
+        )
+        .all(fromIso, toIso),
+
+    createPoop: (at, note = "") =>
+      db
+        .query<Poop, [string, string]>(
+          "INSERT INTO poops (at, note) VALUES (?, ?) RETURNING *"
+        )
+        .get(at, note)!,
+
+    updatePoop: (id, at, note) =>
+      db
+        .query<Poop, [string, string, number]>(
+          "UPDATE poops SET at = ?, note = ? WHERE id = ? RETURNING *"
+        )
+        .get(at, note, id) ?? undefined,
+
+    deletePoop: (id) => db.query("DELETE FROM poops WHERE id = ?").run(id).changes > 0,
+  };
+};
+
+const stores = new Map<string, Store>();
+
+// Одна база на путь: повторные обращения получают уже открытое соединение
+export const getStore = (path: string): Store => {
+  const resolved = resolve(path);
+  let store = stores.get(resolved);
+  if (!store) {
+    store = openStore(resolved);
+    stores.set(resolved, store);
+  }
+  return store;
+};
+
+// База по умолчанию для режима без авторизации
+export const defaultDbPath = resolve(process.env.DB_PATH?.trim() || "sleep.db");

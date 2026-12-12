@@ -1,30 +1,18 @@
 import type { ServerWebSocket } from "bun";
+import { defaultDbPath, getStore, type Entry, type Feeding, type Poop, type Store } from "./db";
+import { loadJwtSecret, loadUsers, type UserConfig, type UsersConfig } from "./config";
 import {
-  createEntry,
-  createFeeding,
-  createPoop,
-  deleteEntry,
-  deleteFeeding,
-  deletePoop,
-  getActive,
-  getEntry,
-  getFeeding,
-  getPoop,
-  listEntries,
-  listEntriesRange,
-  listFeedings,
-  listFeedingsRange,
-  listPoops,
-  listPoopsRange,
-  startSleep,
-  stopSleep,
-  updateEntry,
-  updateFeeding,
-  updatePoop,
-  type Entry,
-  type Feeding,
-  type Poop,
-} from "./db";
+  allowLoginAttempt,
+  authCookie,
+  clearAuthCookie,
+  clearLoginFailures,
+  getTokenFromRequest,
+  isSecureRequest,
+  noteLoginFailure,
+  signToken,
+  verifyPassword,
+  verifyToken,
+} from "./auth";
 import indexHtml from "../public/index.html" with { type: "file" };
 import styleCss from "../public/style.css" with { type: "file" };
 import appJs from "../public/app.js" with { type: "file" };
@@ -49,6 +37,54 @@ import iconMaskable512 from "../public/icons/icon-maskable-512.png" with { type:
 import appleTouchIcon from "../public/icons/apple-touch-icon.png" with { type: "file" };
 
 const PORT = Number(process.env.PORT ?? 3000);
+
+// ---------- Пользователи / авторизация ----------
+// users.json ищется в рабочей директории, затем в /etc/mybaby.
+// Пока файла нет — приложение работает как раньше, без входа.
+let usersConfig: UsersConfig;
+try {
+  usersConfig = loadUsers();
+} catch (e) {
+  console.error(`[auth] ${(e as Error).message}`);
+  process.exit(1);
+}
+
+const authEnabled = usersConfig.enabled;
+let jwtSecret = "";
+if (authEnabled) {
+  try {
+    jwtSecret = loadJwtSecret();
+  } catch (e) {
+    console.error(`[auth] не удалось создать секрет JWT: ${(e as Error).message}`);
+    process.exit(1);
+  }
+}
+const usersByLogin = new Map<string, UserConfig>();
+const storesByLogin = new Map<string, Store>();
+let defaultStore: Store | null = null;
+
+try {
+  if (authEnabled) {
+    for (const user of usersConfig.users) {
+      usersByLogin.set(user.login, user);
+      storesByLogin.set(user.login, getStore(user.dbPath));
+    }
+  } else {
+    defaultStore = getStore(defaultDbPath);
+  }
+} catch (e) {
+  console.error(`[auth] не удалось открыть базу: ${(e as Error).message}`);
+  process.exit(1);
+}
+
+// Возвращает логин по валидному токену или null
+const sessionLogin = (req: Request): string | null => {
+  if (!authEnabled) return null;
+  const token = getTokenFromRequest(req);
+  if (!token) return null;
+  const login = verifyToken(token, jwtSecret);
+  return login && storesByLogin.has(login) ? login : null;
+};
 
 // Статика: работает и из исходников, и из скомпилированного бинаря
 // (в рантайме это пути к файлам, при компиляции — встроенные ресурсы)
@@ -134,24 +170,26 @@ const serveMedia = (req: Request, path: string, contentType: string) => {
   return new Response(file.slice(start, end + 1), { status: 206, headers });
 };
 
-const json = (data: unknown, status = 200) =>
+const json = (data: unknown, status = 200, extraHeaders: Record<string, string> = {}) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8" },
+    headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders },
   });
 
 // По умолчанию слушает все интерфейсы (0.0.0.0); переопределяется через HOST
-// Открытые WebSocket-соединения + рассылка уведомлений об изменениях
-const sockets = new Set<ServerWebSocket<unknown>>();
+// Открытые WebSocket-соединения + рассылка уведомлений об изменениях.
+// В многопользовательском режиме уведомления получает только владелец базы.
+const sockets = new Map<ServerWebSocket<{ login: string | null }>, string | null>();
 
-const broadcast = (msg: object) => {
+const broadcast = (login: string | null, msg: object) => {
   const data = JSON.stringify(msg);
-  for (const ws of sockets) {
+  for (const [ws, owner] of sockets) {
+    if (authEnabled && owner !== login) continue;
     try { ws.send(data); } catch { /* клиент отключился */ }
   }
 };
 
-const server = Bun.serve({
+const server = Bun.serve<{ login: string | null }>({
   port: PORT,
   hostname: process.env.HOST ?? "0.0.0.0",
   // Генерация прогноза может занимать десятки секунд — не обрываем запрос
@@ -159,7 +197,7 @@ const server = Bun.serve({
   // ---------- WebSocket: уведомления клиентов об изменениях ----------
   websocket: {
     open(ws) {
-      sockets.add(ws);
+      sockets.set(ws, ws.data.login);
     },
     close(ws) {
       sockets.delete(ws);
@@ -169,18 +207,60 @@ const server = Bun.serve({
   async fetch(req, server) {
     const url = new URL(req.url);
     const { pathname } = url;
+    const secure = isSecureRequest(req, url);
 
     if (pathname === "/ws") {
-      if (server.upgrade(req)) return;
+      const login = sessionLogin(req);
+      if (authEnabled && !login) return new Response("Unauthorized", { status: 401 });
+      if (server.upgrade(req, { data: { login } })) return;
       return new Response("Upgrade failed", { status: 400 });
     }
 
     // ---------- API ----------
     if (pathname.startsWith("/api/")) {
+      // ---------- Вход / выход (доступны без токена) ----------
+      if (pathname === "/api/auth/status" && req.method === "GET") {
+        const login = sessionLogin(req);
+        return json({ enabled: authEnabled, authenticated: Boolean(login), login });
+      }
+
+      if (pathname === "/api/auth/login" && req.method === "POST") {
+        if (!authEnabled) return json({ error: "Авторизация не настроена" }, 400);
+
+        const body = await req.json().catch(() => ({}));
+        const loginInput = typeof body.login === "string" ? body.login.trim() : "";
+        const user = usersByLogin.get(loginInput);
+        const ip = server.requestIP(req)?.address ?? "unknown";
+        const key = `${ip}|${loginInput || "-"}`;
+
+        if (!allowLoginAttempt(key))
+          return json({ error: "Слишком много попыток входа. Попробуйте через минуту." }, 429);
+
+        if (!user || !verifyPassword(body.password, user.password)) {
+          noteLoginFailure(key);
+          return json({ error: "Неверный логин или пароль" }, 401);
+        }
+
+        clearLoginFailures(key);
+        const token = signToken(user.login, jwtSecret);
+        return json({ ok: true, login: user.login }, 200, {
+          "set-cookie": authCookie(token, secure),
+        });
+      }
+
+      if (pathname === "/api/auth/logout" && req.method === "POST") {
+        return json({ ok: true }, 200, { "set-cookie": clearAuthCookie(secure) });
+      }
+
+      // ---------- Дальше всё требует входа (если он включён) ----------
+      const login = sessionLogin(req);
+      if (authEnabled && !login) return json({ error: "Требуется вход" }, 401);
+      const store = authEnabled ? storesByLogin.get(login!)! : defaultStore!;
+
       const body = req.method === "POST" || req.method === "PATCH" ? await req.json().catch(() => ({})) : {};
 
       if (pathname === "/api/active" && req.method === "GET") {
-        return json(getActive() ?? null);
+        return json(store.getActive() ?? null);
       }
 
       // ---------- Предсказание (доступно только при заданных ключе и модели) ----------
@@ -195,15 +275,15 @@ const server = Bun.serve({
       if (pathname === "/api/prediction" && req.method === "GET") {
         if (!predictionEnabled)
           return json({ error: "Предсказание недоступно: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 404);
-        const prediction = getLastPrediction();
-        return json({ prediction, stale: isStale(prediction) });
+        const prediction = getLastPrediction(store);
+        return json({ prediction, stale: isStale(store, prediction) });
       }
 
       if (pathname === "/api/prediction" && req.method === "POST") {
         if (!predictionEnabled)
           return json({ error: "Предсказание недоступно: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 403);
         try {
-          const prediction = await generatePrediction();
+          const prediction = await generatePrediction(store);
           return json({ prediction });
         } catch (e) {
           if (e instanceof AiError) return json({ error: e.message }, e.status);
@@ -215,15 +295,15 @@ const server = Bun.serve({
       if (pathname === "/api/entries" && req.method === "GET") {
         const from = url.searchParams.get("from");
         const to = url.searchParams.get("to");
-        if (from || to) return json(listEntriesRange(from ?? "0000-01-01", to ?? "9999-12-31"));
-        return json(listEntries());
+        if (from || to) return json(store.listEntriesRange(from ?? "0000-01-01", to ?? "9999-12-31"));
+        return json(store.listEntries());
       }
 
       if (pathname === "/api/entries" && req.method === "POST") {
         // Ручное добавление записи: { started_at, ended_at?, note? }
         if (!body.started_at) return json({ error: "started_at is required" }, 400);
-        const created = createEntry(body.started_at, body.ended_at ?? null, body.note ?? "");
-        broadcast({ type: "changed" });
+        const created = store.createEntry(body.started_at, body.ended_at ?? null, body.note ?? "");
+        broadcast(login, { type: "changed" });
         return json(created, 201);
       }
 
@@ -236,9 +316,9 @@ const server = Bun.serve({
         const fromIso = from ? new Date(`${from}T00:00:00`).toISOString() : "0000-01-01T00:00:00.000Z";
         const toIso = to ? new Date(`${to}T23:59:59.999`).toISOString() : "9999-12-31T23:59:59.999Z";
 
-        const sleepRows = listEntriesRange(fromIso, toIso);
-        const feedingRows = listFeedingsRange(fromIso, toIso);
-        const poopRows = listPoopsRange(fromIso, toIso);
+        const sleepRows = store.listEntriesRange(fromIso, toIso);
+        const feedingRows = store.listFeedingsRange(fromIso, toIso);
+        const poopRows = store.listPoopsRange(fromIso, toIso);
         const suffix = from || to ? `-${from ?? "start"}_${to ?? "end"}` : "-all";
 
         if (format === "json") {
@@ -290,20 +370,20 @@ const server = Bun.serve({
         let importedPoops = 0;
         for (const it of entriesItems) {
           if (!it?.started_at) continue;
-          createEntry(String(it.started_at), it.ended_at ? String(it.ended_at) : null, String(it.note ?? ""));
+          store.createEntry(String(it.started_at), it.ended_at ? String(it.ended_at) : null, String(it.note ?? ""));
           importedEntries++;
         }
         for (const it of feedingsItems) {
           if (!it?.at) continue;
-          createFeeding(String(it.at), Math.max(0, Math.round(Number(it.amount_ml) || 0)));
+          store.createFeeding(String(it.at), Math.max(0, Math.round(Number(it.amount_ml) || 0)));
           importedFeedings++;
         }
         for (const it of poopsItems) {
           if (!it?.at) continue;
-          createPoop(String(it.at), String(it.note ?? ""));
+          store.createPoop(String(it.at), String(it.note ?? ""));
           importedPoops++;
         }
-        broadcast({ type: "changed" });
+        broadcast(login, { type: "changed" });
         return json({ ok: true, importedEntries, importedFeedings, importedPoops });
       }
 
@@ -311,33 +391,33 @@ const server = Bun.serve({
       if (pathname === "/api/feedings" && req.method === "GET") {
         const from = url.searchParams.get("from");
         const to = url.searchParams.get("to");
-        if (from || to) return json(listFeedingsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
-        return json(listFeedings());
+        if (from || to) return json(store.listFeedingsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
+        return json(store.listFeedings());
       }
 
       if (pathname === "/api/feedings" && req.method === "POST") {
         if (!body.at) return json({ error: "at is required" }, 400);
         const amount = Math.max(0, Math.round(Number(body.amount_ml) || 0));
-        const created = createFeeding(body.at, amount);
-        broadcast({ type: "changed" });
+        const created = store.createFeeding(body.at, amount);
+        broadcast(login, { type: "changed" });
         return json(created, 201);
       }
 
       const fm = pathname.match(/^\/api\/feedings\/(\d+)$/);
       if (fm && (req.method === "PATCH" || req.method === "DELETE")) {
         const fid = Number(fm[1]);
-        if (!getFeeding(fid)) return json({ error: "Запись не найдена" }, 404);
+        if (!store.getFeeding(fid)) return json({ error: "Запись не найдена" }, 404);
 
         if (req.method === "DELETE") {
-          const res = { ok: deleteFeeding(fid) };
-          broadcast({ type: "changed" });
+          const res = { ok: store.deleteFeeding(fid) };
+          broadcast(login, { type: "changed" });
           return json(res);
         }
 
         if (!body.at) return json({ error: "at is required" }, 400);
         const amount = Math.max(0, Math.round(Number(body.amount_ml) || 0));
-        const updated = updateFeeding(fid, body.at, amount);
-        broadcast({ type: "changed" });
+        const updated = store.updateFeeding(fid, body.at, amount);
+        broadcast(login, { type: "changed" });
         return json(updated);
       }
 
@@ -345,46 +425,46 @@ const server = Bun.serve({
       if (pathname === "/api/poops" && req.method === "GET") {
         const from = url.searchParams.get("from");
         const to = url.searchParams.get("to");
-        if (from || to) return json(listPoopsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
-        return json(listPoops());
+        if (from || to) return json(store.listPoopsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
+        return json(store.listPoops());
       }
 
       if (pathname === "/api/poops" && req.method === "POST") {
         if (!body.at) return json({ error: "at is required" }, 400);
-        const created = createPoop(body.at, body.note ?? "");
-        broadcast({ type: "changed" });
+        const created = store.createPoop(body.at, body.note ?? "");
+        broadcast(login, { type: "changed" });
         return json(created, 201);
       }
 
       const pm = pathname.match(/^\/api\/poops\/(\d+)$/);
       if (pm && (req.method === "PATCH" || req.method === "DELETE")) {
         const pid = Number(pm[1]);
-        if (!getPoop(pid)) return json({ error: "Запись не найдена" }, 404);
+        if (!store.getPoop(pid)) return json({ error: "Запись не найдена" }, 404);
 
         if (req.method === "DELETE") {
-          const res = { ok: deletePoop(pid) };
-          broadcast({ type: "changed" });
+          const res = { ok: store.deletePoop(pid) };
+          broadcast(login, { type: "changed" });
           return json(res);
         }
 
         // PATCH: { at, note }
         if (!body.at) return json({ error: "at is required" }, 400);
-        const updated = updatePoop(pid, body.at, body.note ?? "");
-        broadcast({ type: "changed" });
+        const updated = store.updatePoop(pid, body.at, body.note ?? "");
+        broadcast(login, { type: "changed" });
         return json(updated);
       }
 
       if (pathname === "/api/timer/start" && req.method === "POST") {
-        const created = startSleep(new Date().toISOString(), body.note ?? "");
+        const created = store.startSleep(new Date().toISOString(), body.note ?? "");
         if (!created) return json({ error: "Сон уже активен" }, 409);
-        broadcast({ type: "changed" });
+        broadcast(login, { type: "changed" });
         return json(created, 201);
       }
 
       if (pathname === "/api/timer/stop" && req.method === "POST") {
-        const updated = stopSleep(new Date().toISOString());
+        const updated = store.stopSleep(new Date().toISOString());
         if (!updated) return json({ error: "Нет активного сна" }, 409);
-        broadcast({ type: "changed" });
+        broadcast(login, { type: "changed" });
         return json(updated);
       }
 
@@ -392,18 +472,18 @@ const server = Bun.serve({
       const m = pathname.match(/^\/api\/entries\/(\d+)$/);
       if (m && (req.method === "PATCH" || req.method === "DELETE")) {
         id = Number(m[1]);
-        if (!getEntry(id)) return json({ error: "Запись не найдена" }, 404);
+        if (!store.getEntry(id)) return json({ error: "Запись не найдена" }, 404);
 
         if (req.method === "DELETE") {
-          const res = { ok: deleteEntry(id) };
-          broadcast({ type: "changed" });
+          const res = { ok: store.deleteEntry(id) };
+          broadcast(login, { type: "changed" });
           return json(res);
         }
 
         // PATCH: { started_at, ended_at|null, note }
         if (!body.started_at) return json({ error: "started_at is required" }, 400);
-        const updated = updateEntry(id, body.started_at, body.ended_at ?? null, body.note ?? "");
-        broadcast({ type: "changed" });
+        const updated = store.updateEntry(id, body.started_at, body.ended_at ?? null, body.note ?? "");
+        broadcast(login, { type: "changed" });
         return json(updated);
       }
 
@@ -495,3 +575,11 @@ const toCsv = (rows: Entry[]) => {
 };
 
 console.log(`👶 Baby sleep tracker → http://localhost:${server.port}`);
+if (authEnabled) {
+  console.log(
+    `🔐 Авторизация: ${usersConfig.file} (${usersConfig.users.length} польз.), базы: ` +
+      usersConfig.users.map((u) => `${u.login} → ${u.dbPath}`).join(", ")
+  );
+} else {
+  console.log(`   База: ${defaultDbPath} (авторизация выключена)`);
+}

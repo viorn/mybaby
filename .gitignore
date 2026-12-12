@@ -9,6 +9,10 @@ mybaby
 build/
 dist/
 
+# Пользователи и секрет JWT — не коммитим (там пароли)
+/users.json
+/.mybaby-jwt-secret
+
 # Локальные планы/настройки инструментов
 .gigacode_vsc/
 
