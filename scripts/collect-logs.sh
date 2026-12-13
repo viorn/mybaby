@@ -190,6 +190,18 @@ if need dpkg-query; then
 fi
 if need free; then save "memory.txt" free -h; fi
 
+# Кэш плана: время генерации важно для диагностики (LocalAI, KV-кэш, простая/сложная задача).
+# Здесь только метаданные, без текста плана; ключ модели не выводится.
+if need sqlite3; then
+  for db in /var/lib/mybaby/*.db; do
+    [ -f "$db" ] || continue
+    {
+      echo "# $db"
+      sqlite3 -readonly "$db" "SELECT id, created_at, length(data_hash) AS hash_len, json_extract(payload,'\$.model') AS model, json_extract(payload,'\$.duration_ms') AS duration_ms FROM predictions ORDER BY id DESC LIMIT 20;" 2>&1 || true
+    } >>"$DIR/predictions.txt" 2>&1
+  done
+fi
+
 # Упаковываем
 ARCHIVE="$OUT/mybaby-diag-$STAMP.tar.gz"
 if need tar; then

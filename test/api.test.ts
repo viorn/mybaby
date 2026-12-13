@@ -6,10 +6,21 @@ import type { Subprocess } from "bun";
 
 // ---------- мок OpenAI-совместимого API ----------
 
-type MockMode = "ok" | "reasoning" | "http500" | "http429" | "http401" | "badjson" | "schema400";
+type MockMode =
+  | "ok"
+  | "reasoning"
+  | "http500"
+  | "http429"
+  | "http401"
+  | "badjson"
+  | "schema400"
+  | "fixOnRetry"
+  | "fixOnSchemaRetry";
 
 let mockMode: MockMode = "ok";
 let mockCalls = 0;
+// Тела всех запросов к модели (для проверки повтора и порядка промпта)
+let mockBodies: any[] = [];
 let mockAi: ReturnType<typeof Bun.serve>;
 
 const localNow = () => {
@@ -122,8 +133,21 @@ beforeAll(() => {
     async fetch(request) {
       mockCalls++;
       const body = (await request.json()) as any;
+      mockBodies.push(body);
       if (mockMode === "schema400" && body.response_format?.type === "json_schema") {
         return new Response("json_schema unsupported", { status: 400 });
+      }
+      if (mockMode === "fixOnRetry" || mockMode === "fixOnSchemaRetry") {
+        const schemaOk = body.response_format?.type === "json_schema";
+        if (mockMode === "fixOnSchemaRetry" && !schemaOk) {
+          return Response.json({
+            choices: [{ message: { content: JSON.stringify(mockPrediction()) } }],
+          });
+        }
+        // Первый запрос — мусор, повтор (с историей messages) — валидный JSON
+        const isRetry = body.messages.some((m: any) => m.role === "assistant");
+        const content = isRetry ? JSON.stringify(mockPrediction()) : "{это не json";
+        return Response.json({ choices: [{ message: { content } }] });
       }
       if (mockMode === "http500") return new Response("boom", { status: 500 });
       if (mockMode === "http429") return new Response("slow down", { status: 429 });
@@ -151,6 +175,7 @@ beforeEach(async () => {
   await Bun.write(join(dir, "users.json"), "[]");
   mockMode = "ok";
   mockCalls = 0;
+  mockBodies = [];
 });
 
 afterEach(async () => {
@@ -174,6 +199,17 @@ const waitForPlan = async (timeoutMs = 5000) => {
     await Bun.sleep(30);
   }
   throw new Error("план не появился");
+};
+
+const waitForError = async (timeoutMs = 5000) => {
+  const until = Date.now() + timeoutMs;
+  let body: any;
+  while (Date.now() < until) {
+    body = (await req("/api/prediction")).body;
+    if (!body.generating) return body;
+    await Bun.sleep(30);
+  }
+  throw new Error("генерация не завершилась");
 };
 
 describe("API: сон, кормления, туалет, экспорт", () => {
@@ -319,6 +355,9 @@ describe("API: план с моком модели", () => {
     expect(body.prediction.play).toEqual(["Песенки", "Зеркало"]);
     expect(body.prediction.days).toHaveLength(1);
     expect(body.stale).toBe(false);
+    // Время генерации сохраняется вместе с планом
+    expect(typeof body.prediction.duration_ms).toBe("number");
+    expect(body.prediction.duration_ms).toBeGreaterThanOrEqual(0);
 
     // Повторный POST отдаёт кэш без вызова модели
     const calls = mockCalls;
@@ -347,15 +386,38 @@ describe("API: план с моком модели", () => {
     mockMode = "badjson";
     await seedSleep([5, 3, 1]);
     await post("/api/prediction");
-    const until = Date.now() + 5000;
-    let body: any;
-    do {
-      body = (await req("/api/prediction")).body;
-      if (!body.generating) break;
-      await Bun.sleep(30);
-    } while (Date.now() < until);
+    const body = await waitForError();
     expect(body.error.message).toBe("Модель вернула невалидный JSON");
     expect(body.prediction).toBeNull();
+    // Одна повторная попытка, не больше
+    expect(mockCalls).toBe(2);
+  });
+
+  test("повтор с указанием ошибки: мусор, затем валидный JSON", async () => {
+    mockMode = "fixOnRetry";
+    await seedSleep([5, 3, 1]);
+    await post("/api/prediction");
+
+    const body = await waitForPlan();
+    expect(body.prediction.summary).toBe("Тестовый план");
+    expect(body.error).toBeNull();
+    expect(mockCalls).toBe(2);
+
+    // В повторе модель получает свой прошлый ответ и текст ошибки
+    const retry = mockBodies[1].messages;
+    expect(retry[retry.length - 2]).toMatchObject({ role: "assistant", content: "{это не json" });
+    expect(retry[retry.length - 1].role).toBe("user");
+    expect(retry[retry.length - 1].content).toContain("невалидный JSON");
+  });
+
+  test("повтор после fallback json_schema → json_object сохраняет ответ", async () => {
+    mockMode = "fixOnSchemaRetry";
+    await seedSleep([5, 3, 1]);
+    await post("/api/prediction");
+
+    const body = await waitForPlan();
+    expect(body.prediction.summary).toBe("Тестовый план");
+    expect(mockCalls).toBe(2);
   });
 
   test("429 от провайдера сохраняется в ошибке", async () => {

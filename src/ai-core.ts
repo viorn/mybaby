@@ -33,6 +33,24 @@ export const localMidnight = (daysAgo: number, now: Date = new Date()): Date => 
   return d;
 };
 
+// Начало окна истории. Границу двигаем раз в `bucketDays` дней (по умолчанию
+// неделя): каждый день сдвигать её — значит каждый день менять весь префикс
+// промпта и терять prefix-кэш модели. За счёт запаса история длиннее ровно
+// на остаток до границы bucket'а (до bucketDays-1 дней).
+export const historyWindowStart = (
+  now: Date = new Date(),
+  historyDays = 14,
+  bucketDays = 7
+): Date => {
+  // Номер локального календарного дня (не зависит от часового пояса)
+  const dayNumber = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000;
+  const wanted = dayNumber - historyDays;
+  const aligned = Math.floor(wanted / bucketDays) * bucketDays;
+  const back = Math.min(historyDays + bucketDays - 1, Math.max(0, dayNumber - aligned));
+  // localMidnight считает от «сегодня», поэтому сдвиг всегда в прошлое
+  return localMidnight(back, now);
+};
+
 export const hm = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 export const dateKey = (d: Date) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -122,6 +140,7 @@ export type HistoryInput = {
 
 export type PlanContext = {
   now: string;
+  todayDate: string; // локальная дата «сегодня» (YYYY-MM-DD)
   activeSleep: { start: string; elapsed_min: number } | null;
   child: ChildInfo;
   history: DayHistory[];
@@ -181,6 +200,13 @@ export const buildContext = (input: HistoryInput): PlanContext => {
   for (const f of feedings) dayFor(new Date(f.at)).feedings.push(`${hm(new Date(f.at))} ${f.amount_ml}ml`);
   for (const p of poops) dayFor(new Date(p.at)).poops.push(hm(new Date(p.at)));
 
+  // История всегда от старого к новому: стабильный порядок нужен и модели,
+  // и prefix-кэшу (новые записи должны добавляться только в конец).
+  for (const day of days.values()) {
+    day.sleep.sort();
+    day.feedings.sort();
+    day.poops.sort();
+  }
   const history = [...days.values()].sort((a, b) => a.date.localeCompare(b.date));
 
   let awakeSum = 0;
@@ -225,6 +251,7 @@ export const buildContext = (input: HistoryInput): PlanContext => {
 
   return {
     now: fmtLocal(now.toISOString())!,
+    todayDate: dateKey(now),
     activeSleep: active
       ? {
           start: fmtLocal(active.started_at)!,
@@ -265,10 +292,10 @@ export const SYSTEM_PROMPT = `Ты — помощник родителей но�
 
 Правила по времени (критично):
 - Все времена в журнале УЖЕ в локальном часовом поясе семьи; смещение указано только в заголовке. Не пересчитывай пояса, не сдвигай часы.
-- Формат истории: sleep — интервалы «ЧЧ:ММ-ЧЧ:ММ» («(+1)» — сон через полночь); feedings — «ЧЧ:ММ объём_мл»; poops — «ЧЧ:ММ».
+- Формат истории: sleep — интервалы «ЧЧ:ММ-ЧЧ:ММ» («(+1)» — сон через полночь); feedings — «ЧЧ:ММ объём_мл»; poops — «ЧЧ:ММ». История идёт от старого дня к новому, а сегодняшний день вынесен в отдельный последний блок «Сегодня» — это самые свежие данные.
 - В ответе НЕ используй Z, UTC и смещения. Времена — только локальные «стенные» часы в формате YYYY-MM-DDTHH:MM.
 - Ночь — это 21:00–07:00. Если ребёнок спит ночью, не переноси этот сон в дневные часы.
-- События указывай только внутри запрошенных дат и в хронологическом порядке.
+- События указывай только внутри запрошенных дат и в хронологическом порядке. «Текущее локальное время» указано явно: строй прогноз от него и не пересчитывай его сам.
 
 Правила прогноза:
 - Учитывай возраст малыша (child.age_text / age_days) и пол (child.sex). Советы, нормы сна и кормлений должны соответствовать возрасту.
@@ -280,6 +307,7 @@ export const SYSTEM_PROMPT = `Ты — помощник родителей но�
 - В tips — 2–4 коротких практичных совета родителям по режиму.
 - В play — 3–5 коротких идей, как играть и общаться с малышом с учётом возраста: тактильный контакт, разговоры и песенки, выкладывание на живот, слежение за игрушкой, простые игры. Без экранов для детей до 2 лет; идеи должны быть безопасными.
 - Это ориентир, а не медицинская рекомендация.
+- Последняя самопроверка перед ответом: это валидный JSON без markdown и пояснений, даты — только из списка прогноза, все времена — локальные YYYY-MM-DDTHH:MM без Z и смещений, у каждого сна есть end позже start, у каждого кормления есть amount_ml, события идут по порядку, советы соответствуют возрасту ребёнка. Если что-то не сходится — исправь до отправки.
 - Ответ — ТОЛЬКО JSON-объект без markdown и пояснений: {"summary": "...", "play": ["..."], "days": [{"date": "YYYY-MM-DD", "events": [{"type": "sleep|feeding|poop", "start": "YYYY-MM-DDTHH:MM", "end": "YYYY-MM-DDTHH:MM или null", "amount_ml": "число или null", "note": "строка или null"}], "tips": ["..."]}]}`;
 
 export const buildUserPrompt = (
@@ -292,23 +320,30 @@ export const buildUserPrompt = (
     d.setDate(d.getDate() + i);
     return dateKey(d);
   });
+  // Порядок важен для prefix-кэша модели: сначала то, что меняется редко
+  // (профиль, прошлые дни), затем сегодняшний день — он растёт в течение дня,
+  // но не ломает кэш прошлой истории. Совсем изменчивое — в самом конце.
+  const past = ctx.history.filter((d) => d.date !== ctx.todayDate);
+  const today = ctx.history.find((d) => d.date === ctx.todayDate) ?? {
+    date: ctx.todayDate,
+    sleep: [],
+    feedings: [],
+    poops: [],
+  };
   return [
     `Часовой пояс семьи: ${opts.timezone} (${fmtOffset(now)}).`,
-    `Текущее локальное время: ${ctx.now}.`,
-    `Ребёнок: ${JSON.stringify(ctx.child)}.`,
     `Даты прогноза: ${dates.join(", ")} (сегодня — ${dates[0]}).`,
     `Запрос: прогноз на ${opts.forecastDays} дня — дни ${dates.join(" и ")}.`,
     "",
+    "История по дням (без сегодняшнего):",
+    JSON.stringify({ days: past }, null, 0),
+    "",
     `Агрегаты: ${JSON.stringify(ctx.stats)}`,
-    "История по дням:",
-    JSON.stringify(
-      {
-        active_sleep: ctx.activeSleep,
-        days: ctx.history,
-      },
-      null,
-      0
-    ),
+    `Ребёнок: ${JSON.stringify(ctx.child)}.`,
+    `Сегодня (${ctx.todayDate}), записи с начала суток:`,
+    JSON.stringify(today, null, 0),
+    `Активный сон: ${ctx.activeSleep ? JSON.stringify(ctx.activeSleep) : "нет"}.`,
+    `Текущее локальное время: ${ctx.now}.`,
   ].join("\n");
 };
 
@@ -457,6 +492,21 @@ export const extractContent = (data: any): string => {
   if (typeof msg?.reasoning === "string" && msg.reasoning.trim()) return msg.reasoning;
   throw new AiError("Модель вернула пустой ответ");
 };
+
+// Если модель вернула невалидный ответ — одна повторная попытка: ей показывают
+// её же ответ и текст ошибки. Короткое сообщение, чтобы не раздувать промпт.
+export const buildRetryMessages = (
+  base: { role: string; content: string }[],
+  previous: string,
+  error: string
+): { role: string; content: string }[] => [
+  ...base,
+  { role: "assistant", content: previous.slice(0, 4000) },
+  {
+    role: "user",
+    content: `Предыдущий ответ не принят: ${error}. Верни только JSON-объект по схеме, без markdown и пояснений.`,
+  },
+];
 
 export const parseModelJson = (content: string): unknown => {
   // некоторые модели оборачивают JSON в markdown-блок

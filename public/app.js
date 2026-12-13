@@ -1238,7 +1238,17 @@ const renderPredictionMeta = () => {
     minute: "2-digit",
   });
   const tz = predictionState.timezone || p.timezone || "";
-  meta.textContent = `${p.model} · ${createdStr}${tz ? ` · время местное (${tz})` : ""}`;
+  const secs =
+    typeof p.duration_ms === "number" ? ` · генерация ${formatDuration(p.duration_ms)}` : "";
+  meta.textContent = `${p.model} · ${createdStr}${secs}${tz ? ` · время местное (${tz})` : ""}`;
+};
+
+// «0,8 с» / «12 с» / «2 мин 5 с»
+const formatDuration = (ms) => {
+  if (ms < 1000) return `${(ms / 1000).toFixed(1).replace(".", ",")} с`;
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs} с`;
+  return `${Math.floor(secs / 60)} мин ${secs % 60} с`;
 };
 
 // Подписи часов 0..24 в шахматном порядке, как в «Обзоре дня»

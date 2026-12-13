@@ -5,9 +5,11 @@ import type { Store } from "./db";
 import {
   AiError,
   buildContext,
+  buildRetryMessages,
   buildUserPrompt,
   dataHash,
   extractContent,
+  historyWindowStart,
   normalize,
   parseModelJson,
   RESPONSE_SCHEMA,
@@ -66,7 +68,10 @@ const AUTO_REFRESH_MIN_INTERVAL_MS = Math.max(
   0,
   Number(process.env.PREDICTION_AUTO_MIN_INTERVAL_MS) || 10 * 60_000
 );
-const PROMPT_VERSION = 5;
+const PROMPT_VERSION = 6;
+// Окно истории срезается раз в HISTORY_BUCKET_DAYS дней, а не ежедневно:
+// иначе префикс промпта меняется каждые сутки и prefix-кэш модели теряется.
+const HISTORY_BUCKET_DAYS = 7;
 
 type Prediction = {
   summary: string;
@@ -75,6 +80,7 @@ type Prediction = {
   created_at: string; // ISO UTC
   model: string;
   timezone: string;
+  duration_ms?: number; // сколько заняла генерация (у старых планов нет)
   hash: string; // хэш исходных данных (не показывается в UI)
 };
 
@@ -82,8 +88,7 @@ type Prediction = {
 
 const loadContext = (store: Store): PlanContext => {
   const now = new Date();
-  const from = new Date(now.getTime() - HISTORY_DAYS * 24 * 3600 * 1000);
-  from.setHours(0, 0, 0, 0);
+  const from = historyWindowStart(now, HISTORY_DAYS, HISTORY_BUCKET_DAYS);
   const to = new Date(now.getTime() + 24 * 3600 * 1000);
   to.setHours(23, 59, 59, 999);
 
@@ -124,13 +129,14 @@ const callModel = async (ctx: PlanContext): Promise<unknown> => {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), requestTimeoutMs);
   try {
-    const send = (responseFormat: object) => {
+    const messages = [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: buildUserPrompt(ctx, { timezone, forecastDays: FORECAST_DAYS }) },
+    ];
+    const send = (responseFormat: object, msgs: { role: string; content: string }[]) => {
       const body: Record<string, unknown> = {
         model: MODEL,
-        messages: [
-          { role: "system", content: SYSTEM_PROMPT },
-          { role: "user", content: buildUserPrompt(ctx, { timezone, forecastDays: FORECAST_DAYS }) },
-        ],
+        messages: msgs,
         response_format: responseFormat,
       };
       if (REASONING_EFFORT) body.reasoning_effort = REASONING_EFFORT;
@@ -146,24 +152,46 @@ const callModel = async (ctx: PlanContext): Promise<unknown> => {
       });
     };
 
-    let res = await send({ type: "json_schema", json_schema: RESPONSE_SCHEMA });
+    let res = await send({ type: "json_schema", json_schema: RESPONSE_SCHEMA }, messages);
     // Не все OpenAI-совместимые провайдеры умеют json_schema — пробуем json_object
     if (res.status === 400 || res.status === 422) {
-      res = await send({ type: "json_object" });
+      res = await send({ type: "json_object" }, messages);
     }
 
-    if (!res.ok) {
-      const detail = await res.text().catch(() => "");
-      // Не логируем тело целиком: там может быть чувствительный контекст
-      console.error(`[prediction] LLM HTTP ${res.status}: ${detail.slice(0, 300)}`);
-      if (res.status === 401 || res.status === 403)
-        throw new AiError("OpenAI отклонил ключ или модель (401/403)", 502);
-      if (res.status === 429) throw new AiError("Лимит запросов к OpenAI исчерпан (429)", 429);
-      throw new AiError(`Ошибка OpenAI: HTTP ${res.status}`, 502);
-    }
+    const readContent = async (response: Response): Promise<string> => {
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        // Не логируем тело целиком: там может быть чувствительный контекст
+        console.error(`[prediction] LLM HTTP ${response.status}: ${detail.slice(0, 300)}`);
+        if (response.status === 401 || response.status === 403)
+          throw new AiError("OpenAI отклонил ключ или модель (401/403)", 502);
+        if (response.status === 429) throw new AiError("Лимит запросов к OpenAI исчерпан (429)", 429);
+        throw new AiError(`Ошибка OpenAI: HTTP ${response.status}`, 502);
+      }
+      return extractContent(await response.json());
+    };
 
-    const data = await res.json();
-    return parseModelJson(extractContent(data));
+    const content = await readContent(res);
+    try {
+      return parseModelJson(content);
+    } catch (e) {
+      // Одна повторная попытка: показываем модели её ответ и ошибку.
+      // Попутно это повторяет режим json_schema, если ранее сработал fallback.
+      const error = e instanceof AiError ? e.message : "некорректный ответ";
+      console.warn(`[prediction] ${error} — повтор с уточнением`);
+      const retryRes = await send(
+        { type: "json_schema", json_schema: RESPONSE_SCHEMA },
+        buildRetryMessages(messages, content, error)
+      );
+      if (retryRes.status === 400 || retryRes.status === 422) {
+        const fallback = await send(
+          { type: "json_object" },
+          buildRetryMessages(messages, content, error)
+        );
+        return parseModelJson(await readContent(fallback));
+      }
+      return parseModelJson(await readContent(retryRes));
+    }
   } catch (e: any) {
     if (e instanceof AiError) throw e;
     if (e?.name === "AbortError")
@@ -348,7 +376,9 @@ const doGenerate = async (store: Store): Promise<Prediction> => {
   const lastCreated = last ? new Date(last.created_at).getTime() : 0;
   if (Date.now() - lastCreated < MIN_INTERVAL_MS) return last!;
 
+  const startedAt = Date.now();
   const raw = await callModel(ctx);
+  const duration_ms = Date.now() - startedAt;
   const { summary, play, days } = normalize(raw, {
     defaultSleepMin: ctx.stats.naps.avg_min || 40,
     forecastDays: FORECAST_DAYS,
@@ -360,6 +390,7 @@ const doGenerate = async (store: Store): Promise<Prediction> => {
     created_at: new Date().toISOString(),
     model: MODEL,
     timezone,
+    duration_ms,
     hash,
   };
   store.db
@@ -367,7 +398,7 @@ const doGenerate = async (store: Store): Promise<Prediction> => {
     .run(
       payload.created_at,
       hash,
-      JSON.stringify({ summary, play, days, model: MODEL, timezone })
+      JSON.stringify({ summary, play, days, model: MODEL, timezone, duration_ms })
     );
   // Храним только последние 20 планов
   store.db
