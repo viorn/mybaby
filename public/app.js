@@ -334,7 +334,10 @@ const readSavedTab = () => {
   return null;
 };
 
-const showTab = (name, persist = true) => {
+// Только переключает видимость вкладок и активные кнопки, без побочных
+// эффектов и сетевых запросов. Нужна для мгновенного восстановления
+// вкладки при загрузке страницы (см. ниже).
+const setTabVisible = (name) => {
   if (!TABS.includes(name)) name = "home";
   document.querySelectorAll(".tab-btn[data-tab]").forEach((b) =>
     b.classList.toggle("active", b.dataset.tab === name)
@@ -345,6 +348,11 @@ const showTab = (name, persist = true) => {
   for (const tab of TABS) {
     $(`tab-${tab}`).classList.toggle("hidden", tab !== name);
   }
+  return name;
+};
+
+const showTab = (name, persist = true) => {
+  name = setTabVisible(name);
   if (persist) {
     try {
       localStorage.setItem(TAB_STORAGE_KEY, name);
@@ -388,8 +396,11 @@ document.querySelectorAll(".more-item").forEach((b) =>
   b.addEventListener("click", () => showTab(b.dataset.tab))
 );
 
-// Вкладку восстанавливаем после старта приложения (в startApp),
-// чтобы не делать запросы до проверки авторизации
+// Сразу показываем сохранённую вкладку, не дожидаясь сетевых запросов в
+// startApp: иначе при перезагрузке сначала мелькает «Главная», а уже потом
+// открывается нужная вкладка. Данные вкладки всё равно подгрузятся в startApp
+// после проверки авторизации, поэтому здесь только переключаем видимость.
+setTabVisible(readSavedTab() ?? "home");
 
 // ---------- add form ----------
 $("add-btn").addEventListener("click", () => {
