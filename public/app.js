@@ -1491,7 +1491,8 @@ const loadPredictionStatus = async () => {
   }
 };
 
-const generatePrediction = async () => {
+// force=true — пересчитать план заново, даже если данные не менялись
+const generatePrediction = async (force = false) => {
   if (!predictionState.enabled) return;
   const btn = $("prediction-generate");
   const refreshBtn = $("prediction-refresh");
@@ -1510,7 +1511,10 @@ const generatePrediction = async () => {
   predictionState.error = null;
   setPredictionNote(PREDICTION_PENDING);
   try {
-    const data = await api("/api/prediction", { method: "POST" });
+    const data = await api("/api/prediction", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    });
     if (data.prediction) {
       predictionState.payload = data.prediction;
       predictionState.stale = false;
@@ -1530,8 +1534,9 @@ const generatePrediction = async () => {
   }
 };
 
-$("prediction-generate").addEventListener("click", generatePrediction);
-$("prediction-refresh").addEventListener("click", generatePrediction);
+$("prediction-generate").addEventListener("click", () => generatePrediction(false));
+// «Обновить план» — принудительный пересчёт
+$("prediction-refresh").addEventListener("click", () => generatePrediction(true));
 
 // ---------- boot ----------
 const refresh = async () => {

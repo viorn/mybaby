@@ -182,7 +182,7 @@ Categories=Utility;
 | `POST` | `/api/import?type=entries\|feedings` | Импорт: массив одного типа или полный объект `{entries, feedings}` |
 | `GET` | `/api/prediction/status` | `{ enabled, model, timezone }` — доступен ли план |
 | `GET` | `/api/prediction` | Последний кэшированный план или `null` (`stale` — устарел/данные изменились) |
-| `POST` | `/api/prediction` | Составить план (кэш 6 ч, не чаще раза в минуту) |
+| `POST` | `/api/prediction` | Составить план (кэш 6 ч, не чаще раза в минуту); `{"force": true}` — пересчитать, даже если данные не менялись |
 | `GET` | `/api/profile` | Профиль малыша `{ birth_date, sex, notes }` |
 | `PATCH` | `/api/profile` | Сохранить профиль `{"birth_date": "YYYY-MM-DD", "sex": "boy"\|"girl"\|null, "notes": "..."}` |
 

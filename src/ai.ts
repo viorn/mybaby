@@ -257,7 +257,9 @@ export const isStale = (store: Store, p: Prediction | null): boolean => {
 
 // Запускает генерацию в фоне, вне контекста HTTP-запроса.
 // Клиент сразу получает 202, а работа продолжается даже после закрытия вкладки.
-export const startPrediction = (store: Store): { started: boolean } => {
+// force: игнорировать кэш по хэшу данных (план пересчитывается, даже если
+// данные не менялись). Минимальный интервал между генерациями всё равно действует.
+export const startPrediction = (store: Store, force = false): { started: boolean } => {
   const existing = jobs.get(store.path);
   if (existing?.running) return { started: false };
 
@@ -266,7 +268,7 @@ export const startPrediction = (store: Store): { started: boolean } => {
 
   // setTimeout — макрозадача: генерация больше не привязана к текущему запросу
   setTimeout(() => {
-    generatePrediction(store)
+    generatePrediction(store, force)
       .then(() => {
         state.running = false;
         state.startedAt = null;
@@ -286,11 +288,11 @@ export const startPrediction = (store: Store): { started: boolean } => {
   return { started: true };
 };
 
-export const generatePrediction = async (store: Store): Promise<Prediction> => {
+export const generatePrediction = async (store: Store, force = false): Promise<Prediction> => {
   const pending = inflight.get(store.path);
   if (pending) return pending;
 
-  const promise = doGenerate(store).finally(() => {
+  const promise = doGenerate(store, force).finally(() => {
     inflight.delete(store.path);
   });
   inflight.set(store.path, promise);
@@ -358,7 +360,7 @@ export const markPredictionDataChanged = (store: Store) => {
   schedulePredictionRefresh(store);
 };
 
-const doGenerate = async (store: Store): Promise<Prediction> => {
+const doGenerate = async (store: Store, force = false): Promise<Prediction> => {
   if (!predictionEnabled) throw new AiError("План недоступен: не задан ключ или модель", 403);
   const ctx = loadContext(store);
   if (ctx.sleepCount < 3)
@@ -370,7 +372,8 @@ const doGenerate = async (store: Store): Promise<Prediction> => {
     .query<any, []>("SELECT * FROM predictions ORDER BY id DESC LIMIT 1")
     .get();
 
-  if (last && lastRow && lastRow.data_hash === hash && !isStale(store, last)) return last;
+  // Без force отдаём кэш, если данные не изменились и план ещё свежий
+  if (last && lastRow && lastRow.data_hash === hash && !force && !isStale(store, last)) return last;
 
   // Защита от спама платными вызовами: не чаще раза в минуту
   const lastCreated = last ? new Date(last.created_at).getTime() : 0;

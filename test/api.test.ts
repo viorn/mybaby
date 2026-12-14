@@ -392,6 +392,52 @@ describe("API: план с моком модели", () => {
     expect(mockCalls).toBe(calls);
   });
 
+  test("force пересчитывает план при неизменных данных", async () => {
+    await seedSleep([5, 3, 1]);
+    await post("/api/prediction");
+    await waitForPlan();
+
+    const dbPath = join(dir, "sleep.db");
+    const { Database } = await import("bun:sqlite");
+    // минимальный интервал 60 с — «сдвигаем» created_at в прошлое
+    const db = new Database(dbPath);
+    db.query("UPDATE predictions SET created_at = ?").run(new Date(Date.now() - 61_000).toISOString());
+    const before = db.query("SELECT id FROM predictions ORDER BY id DESC LIMIT 1").get() as any;
+    db.close();
+
+    const calls = mockCalls;
+    const res = await post("/api/prediction", { force: true });
+    expect(res.status).toBe(202);
+    await waitForPlan();
+    expect(mockCalls).toBe(calls + 1);
+
+    const db2 = new Database(dbPath);
+    const rows = db2.query("SELECT id FROM predictions ORDER BY id DESC").all() as any[];
+    db2.close();
+    expect(rows.length).toBe(2);
+    expect(rows[0].id).not.toBe(before.id);
+  });
+
+  test("force не обходит минимальный интервал между генерациями", async () => {
+    await seedSleep([5, 3, 1]);
+    await post("/api/prediction");
+    await waitForPlan();
+
+    const calls = mockCalls;
+    const res = await post("/api/prediction", { force: true });
+    expect(res.status).toBe(202);
+    await waitForPlan();
+    // Модель не дёргается: план тот же, новой строки в кэше нет
+    expect(mockCalls).toBe(calls);
+
+    const dbPath = join(dir, "sleep.db");
+    const { Database } = await import("bun:sqlite");
+    const db = new Database(dbPath);
+    const rows = db.query("SELECT id FROM predictions ORDER BY id DESC").all() as any[];
+    db.close();
+    expect(rows.length).toBe(1);
+  });
+
   test("reasoning-модель: JSON берётся из reasoning", async () => {
     mockMode = "reasoning";
     await seedSleep([5, 3, 1]);

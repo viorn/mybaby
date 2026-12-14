@@ -410,11 +410,13 @@ const server = Bun.serve<{ login: string | null }>({
       if (pathname === "/api/prediction" && req.method === "POST") {
         if (!predictionEnabled)
           return json({ error: "План недоступен: не заданы OPENAI_API_KEY и OPENAI_MODEL" }, 403);
-        // Свежий кэш отдаём сразу
+        // force: пересчитать план, даже если данные не менялись
+        const force = body?.force === true;
+        // Свежий кэш отдаём сразу (без force)
         const cached = getLastPrediction(store);
-        if (cached && !isStale(store, cached)) return json({ prediction: cached });
+        if (cached && !force && !isStale(store, cached)) return json({ prediction: cached });
         // Иначе запускаем фоновую генерацию и сразу отвечаем клиенту
-        startPrediction(store);
+        startPrediction(store, force);
         return json({ status: "generating", generating: true }, 202);
       }
 
