@@ -204,6 +204,27 @@ const json = (data: unknown, status = 200, extraHeaders: Record<string, string> 
     headers: { "content-type": "application/json; charset=utf-8", ...extraHeaders },
   });
 
+// Границы суток по местному времени сервера. Голые даты (YYYY-MM-DD)
+// расширяем до полного ISO: в БД лежат метки с временем, и лексикографическое
+// сравнение «2026-12-13T08:00» <= «2026-12-13» отсекает сам день.
+const dayIso = (value: string, edge: "start" | "end"): string | null => {
+  if (value.includes("T")) return value; // уже полный ISO — оставляем как есть
+  const time = edge === "start" ? "00:00:00" : "23:59:59.999";
+  const d = new Date(`${value}T${time}`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+};
+
+// from/to из query-параметров → ISO-границы или ошибка для мусора
+const dayRange = (
+  from: string | null,
+  to: string | null
+): { fromIso: string; toIso: string } | { error: string } => {
+  const fromIso = from === null ? "0000-01-01" : dayIso(from, "start");
+  const toIso = to === null ? "9999-12-31" : dayIso(to, "end");
+  if (fromIso === null || toIso === null) return { error: "Некорректный формат from/to" };
+  return { fromIso, toIso };
+};
+
 // По умолчанию слушает все интерфейсы (0.0.0.0); переопределяется через HOST
 // Открытые WebSocket-соединения + рассылка уведомлений об изменениях.
 // В многопользовательском режиме уведомления получает только владелец базы.
@@ -400,7 +421,11 @@ const server = Bun.serve<{ login: string | null }>({
       if (pathname === "/api/entries" && req.method === "GET") {
         const from = url.searchParams.get("from");
         const to = url.searchParams.get("to");
-        if (from || to) return json(store.listEntriesRange(from ?? "0000-01-01", to ?? "9999-12-31"));
+        if (from || to) {
+          const range = dayRange(from, to);
+          if ("error" in range) return json({ error: range.error }, 400);
+          return json(store.listEntriesRange(range.fromIso, range.toIso));
+        }
         return json(store.listEntries());
       }
 
@@ -496,7 +521,11 @@ const server = Bun.serve<{ login: string | null }>({
       if (pathname === "/api/feedings" && req.method === "GET") {
         const from = url.searchParams.get("from");
         const to = url.searchParams.get("to");
-        if (from || to) return json(store.listFeedingsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
+        if (from || to) {
+          const range = dayRange(from, to);
+          if ("error" in range) return json({ error: range.error }, 400);
+          return json(store.listFeedingsRange(range.fromIso, range.toIso));
+        }
         return json(store.listFeedings());
       }
 
@@ -530,7 +559,11 @@ const server = Bun.serve<{ login: string | null }>({
       if (pathname === "/api/poops" && req.method === "GET") {
         const from = url.searchParams.get("from");
         const to = url.searchParams.get("to");
-        if (from || to) return json(store.listPoopsRange(from ?? "0000-01-01", to ?? "9999-12-31"));
+        if (from || to) {
+          const range = dayRange(from, to);
+          if ("error" in range) return json({ error: range.error }, 400);
+          return json(store.listPoopsRange(range.fromIso, range.toIso));
+        }
         return json(store.listPoops());
       }
 

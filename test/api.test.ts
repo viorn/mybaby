@@ -259,6 +259,31 @@ describe("API: сон, кормления, туалет, экспорт", () => 
     expect((await req(`/api/poops/${p.body.id}`, { method: "DELETE" })).body.ok).toBe(true);
   });
 
+  test("диапазон from/to по голым датам включает весь день", async () => {
+    await startServer();
+    // Полдень по местному времени сервера (TZ=Europe/Moscow)
+    const noon = new Date("2026-12-13T12:00:00").toISOString();
+    await post("/api/entries", { started_at: noon, ended_at: null });
+    await post("/api/feedings", { at: noon, amount_ml: 100 });
+    await post("/api/poops", { at: noon, note: "ок" });
+
+    const day = "2026-12-13";
+    const e = await req(`/api/entries?from=${day}&to=${day}`);
+    expect(e.body.map((x: any) => x.started_at)).toContain(noon);
+    const f = await req(`/api/feedings?from=${day}&to=${day}`);
+    expect(f.body).toHaveLength(1);
+    const p = await req(`/api/poops?from=${day}&to=${day}`);
+    expect(p.body).toHaveLength(1);
+  });
+
+  test("полные ISO в from/to остаются как есть", async () => {
+    await startServer();
+    const iso = "2026-12-13T09:00:00.000Z";
+    await post("/api/entries", { started_at: iso, ended_at: null });
+    const e = await req(`/api/entries?from=${iso}&to=${iso}`);
+    expect(e.body).toHaveLength(1);
+  });
+
   test("экспорт CSV и JSON, импорт объекта", async () => {
     await startServer();
     await post("/api/entries", {
