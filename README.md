@@ -46,18 +46,33 @@ public/womb.mp3        — шум «утроба» (моно, 64 kbps, 4 мин)
 есть щель в несколько миллисекунд, на коротком лупе она слышна как тик.
 
 Пересобрать луп из любого исходника (A/B — границы ровной части без фейдов,
-C — длина кроссфейда, H = B - A - C — длина лупа):
+C — длина кроссфейда, H = B - A - C — длина лупа).
+
+Громкость файлов выровнена под комфортное прослушивание с телефона:
+белый шум — около -14 LUFS, «утроба» — около -17 LUFS (низкочастотный
+исходник дополнительно усиливается в полосе выше 200 Гц и лимитируется,
+иначе динамик телефона его почти не воспроизводит).
 
 ```bash
-# белый шум: A=6, B=134, C=8 → 120 с
+# белый шум: A=6, B=134, C=8 → 120 с, усиление +11 дБ
 ffmpeg -y -i source.mp3 -filter_complex "\
 [0:a]atrim=start=6:end=134,asetpts=N/SR/TB,asplit=2[x][y];\
-[x]atrim=start=0:end=120,asetpts=N/SR/TB,afade=t=in:st=1:d=8:curve=qsin[head];\
-[y]atrim=start=119:end=128,asetpts=N/SR/TB,afade=t=out:st=1:d=8:curve=qsin[tail];\
+[x]atrim=start=0:end=120,asetpts=N/SR/TB,afade=t=in:st=1:d=8:curve=qsin,volume=11dB[head];\
+[y]atrim=start=119:end=128,asetpts=N/SR/TB,afade=t=out:st=1:d=8:curve=qsin,volume=11dB[tail];\
 [tail][head]amix=inputs=2:duration=longest:normalize=0[out]" \
   -map "[out]" -ac 1 -ar 44100 -c:a libmp3lame -b:a 64k public/white_noise.mp3
 
-# «утроба»: A=6, B=254, C=8 → 240 с (тот же график, другие end/start)
+# «утроба»: A=6, B=254, C=8 → 240 с; низ +6 дБ, полоса >200 Гц +23 дБ
+# и лимитер, чтобы звук было слышно на динамике телефона
+ffmpeg -y -i source.mp3 -filter_complex "\
+[0:a]atrim=start=6:end=254,asetpts=N/SR/TB,asplit=2[x][y];\
+[x]atrim=start=0:end=240,asetpts=N/SR/TB,afade=t=in:st=1:d=8:curve=qsin[head];\
+[y]atrim=start=239:end=248,asetpts=N/SR/TB,afade=t=out:st=1:d=8:curve=qsin[tail];\
+[tail][head]amix=inputs=2:duration=longest:normalize=0,asplit=2[l][h];\
+[l]volume=6dB[low];\
+[h]highpass=f=200,volume=23dB[hi];\
+[low][hi]amix=inputs=2:normalize=0,alimiter=limit=0.6,volume=-3dB[out]" \
+  -map "[out]" -ac 1 -ar 44100 -c:a libmp3lame -b:a 64k public/womb.mp3
 ```
 
 ## Запуск
